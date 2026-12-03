@@ -61,6 +61,83 @@ function calculateOTHours(inTimeVal, outTimeVal, dateVal) {
   };
 }
 
+
+/**
+ * Grace rule for what the UI shows: punch-in between 10:01 and 10:30 is shown as 10:00 and
+ * the work hours are counted from 10:00. From 10:31 on (or before 10:00) the real time is used.
+ * Returns { inTime, totalHours } (totalHours is left untouched unless the rule applies and an Out time exists).
+ */
+function applyInGrace(inVal, outVal, totalVal) {
+  const inM = toMinutes(inVal);
+  if (inM === null || inM <= SHIFT_START_MIN || inM > SHIFT_START_MIN + 30) return { inTime: inVal, totalHours: totalVal };
+  const outM = toMinutes(outVal);
+  let total = totalVal;
+  if (outM !== null) {
+    let diff = outM - SHIFT_START_MIN;
+    if (diff < 0) diff += 1440;
+    total = (Math.round(diff / 60 * 100) / 100).toFixed(2);
+  }
+  return { inTime: '10:00', totalHours: total };
+}
+
+/**
+ * Admin: every attendance row that has overtime (before 10:00 / after 6:30 PM, Sat 4:30 PM),
+ * with approval status, for the Overtime tab.
+ */
+function getOvertimeRecords(filters) {
+  filters = filters || {};
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("AttendanceLog");
+  const range = sheet.getDataRange();
+  const disp = range.getDisplayValues();
+  const raw = range.getValues();
+  const startDate = filters.startDate ? new Date(filters.startDate) : null;
+  const endDate = filters.endDate ? new Date(filters.endDate) : null;
+  const emp = String(filters.employeeId || '').trim().toUpperCase();
+  const morningIdx = otCol(disp[0], "MorningOverTimePermit");
+  const eveningIdx = otCol(disp[0], "EveningOverTimePermit");
+  const otHoursIdx = otCol(disp[0], "OvertimeHours");
+  const out = [];
+  for (let i = 1; i < disp.length; i++) {
+    const row = disp[i];
+    const d = parseSingleDate(raw[i][0]);
+    if (!d) continue;
+    if (startDate && d < startDate) continue;
+    if (endDate && d > endDate) continue;
+    if (emp && String(row[1]).trim().toUpperCase() !== emp) continue;
+    const ot = calculateOTHours(row[3], row[4], raw[i][0]);
+    if (ot.totalMins <= 0) continue;
+    const mStat = permitStatus(morningIdx >= 0 ? row[morningIdx] : '');
+    const eStat = permitStatus(eveningIdx >= 0 ? row[eveningIdx] : '');
+    const parts = [];
+    if (ot.earlyMins > 0) parts.push(mStat);
+    if (ot.lateMins > 0) parts.push(eStat);
+    const approved = parts.filter(function (p) { return p === 'Approved'; }).length;
+    let status;
+    if (approved === parts.length) status = 'Approved';
+    else if (approved > 0) status = 'Partly approved';
+    else status = parts.indexOf('Pending') >= 0 ? 'Pending' : 'Not requested';
+    const mm = d.getUTCMonth() + 1, dd = d.getUTCDate(), yy = d.getUTCFullYear();
+    const p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    out.push({
+      employeeId: row[1],
+      name: row[2],
+      date: mm + '/' + dd + '/' + yy,
+      ymd: yy + '-' + p2(mm) + '-' + p2(dd),
+      inTime: row[3] || 'N/A',
+      outTime: row[4] || 'N/A',
+      earlyMins: ot.earlyMins,
+      lateMins: ot.lateMins,
+      totalMins: ot.totalMins,
+      morningOT: formatMins(ot.earlyMins),
+      eveningOT: formatMins(ot.lateMins),
+      totalOT: ot.formatted,
+      paidOT: (otHoursIdx >= 0 && row[otHoursIdx]) || '0:00',
+      status: status
+    });
+  }
+  return out.reverse();
+}
+
 /**
  * Overtime permits live in two separate columns of AttendanceLog:
  *   "Morning OverTime permit" and "Evening OverTime permit"
@@ -400,9 +477,10 @@ function getPersonalRecords(employeeId) {
         let parsedDate = parseSingleDate(data[i][dateIdx]);
         let timestampISO = parsedDate ? parsedDate.toISOString() : new Date().toISOString();
 
+        const gr = applyInGrace(data[i][3], data[i][4], totalHoursIdx >= 0 ? data[i][totalHoursIdx] : '');
         records.push({
           timestamp: timestampISO,
-          inTime: data[i][3] || 'N/A',
+          inTime: gr.inTime || 'N/A',
           outTime: data[i][4] || 'N/A',
           inImageUrl: data[i][9] || 'N/A',
           outImageUrl: data[i][10] || 'N/A',
@@ -413,7 +491,7 @@ function getPersonalRecords(employeeId) {
           dayStatus: data[i][15] || 'N/A',
           overtimePermit: permitLabel(morningIdx >= 0 ? data[i][morningIdx] : '', eveningIdx >= 0 ? data[i][eveningIdx] : ''),
           leaveApproved: (leaveIdx >= 0 && data[i][leaveIdx]) || 'N/A',
-          totalHours: totalHoursIdx >= 0 ? data[i][totalHoursIdx] : '',
+          totalHours: gr.totalHours,
           overtimeHours: otHoursIdx >= 0 ? data[i][otHoursIdx] : ''
         });
       }
@@ -499,9 +577,7 @@ function getAllEmployeeRecords(filters) {
     
     const startDate = filters.startDate ? new Date(filters.startDate) : null;
     const endDate = filters.endDate ? new Date(filters.endDate) : null;
-    const employeeFilter = filters.employeeId || '';
-    
-    Logger.log(`Fetching records with filters: startDate=${startDate}, endDate=${endDate}, employee=${employeeFilter}`);
+    const employeeFilter = String(filters.employeeId || '').trim();
     
     const morningIdx = otCol(data[0], "MorningOverTimePermit");
     const eveningIdx = otCol(data[0], "EveningOverTimePermit");
@@ -514,7 +590,6 @@ function getAllEmployeeRecords(filters) {
       const rawDate = row[0];
       const parsedDate = parseSingleDate(rawDate);
       if (!parsedDate) {
-        Logger.log(`Skipping row ${index + 2}: Invalid date '${rawDate}'`);
         return;
       }
       
@@ -525,7 +600,6 @@ function getAllEmployeeRecords(filters) {
       
       const leaveStatus = leaveIdx >= 0 ? row[leaveIdx] : '';
       if (leaveStatus && leaveStatus !== "N/A" && leaveStatus !== "" && String(leaveStatus).toLowerCase().includes("approved")) {
-        Logger.log(`Skipping employee ${row[1]} on ${parsedDate.toDateString()} - On approved leave: ${leaveStatus}`);
         return;
       }
       
@@ -549,25 +623,17 @@ function getAllEmployeeRecords(filters) {
         outTime = Utilities.formatDate(new Date(outTime), timezone, "HH:mm");
       }
       
-      let formattedTimestamp;
-      if (action === "Out" && row[4]) {
-        const outDateTime = new Date(parsedDate);
-        if (outTime !== 'N/A') {
-          const timeParts = outTime.split(':');
-          outDateTime.setHours(parseInt(timeParts[0]), parseInt(timeParts[1]), parseInt(timeParts[2] || 0));
-        }
-        formattedTimestamp = Utilities.formatDate(outDateTime, timezone, "M/d/yyyy, h:mm:ss a");
-      } else if (action === "In" && row[3]) {
-        const inDateTime = new Date(parsedDate);
-        if (inTime !== 'N/A') {
-          const timeParts = inTime.split(':');
-          inDateTime.setHours(parseInt(timeParts[0]), parseInt(timeParts[1]), parseInt(timeParts[2] || 0));
-        }
-        formattedTimestamp = Utilities.formatDate(inDateTime, timezone, "M/d/yyyy, h:mm:ss a");
-      } else {
-        formattedTimestamp = Utilities.formatDate(parsedDate, timezone, "M/d/yyyy");
+      // Fast manual timestamp (Utilities.formatDate per row was very slow)
+      const tsTime = (action === "Out") ? outTime : (action === "In" ? inTime : 'N/A');
+      let formattedTimestamp = (parsedDate.getUTCMonth() + 1) + "/" + parsedDate.getUTCDate() + "/" + parsedDate.getUTCFullYear();
+      if (tsTime !== 'N/A') {
+        const tp = String(tsTime).split(':');
+        const hh = parseInt(tp[0], 10) || 0;
+        const h12 = hh % 12 === 0 ? 12 : hh % 12;
+        const pad = function (n) { return (n < 10 ? '0' : '') + n; };
+        formattedTimestamp += ", " + h12 + ":" + pad(parseInt(tp[1], 10) || 0) + ":" + pad(parseInt(tp[2], 10) || 0) + " " + (hh >= 12 ? "PM" : "AM");
       }
-      
+
       const record = {
         timestamp: formattedTimestamp,
         employeeId: row[1] || 'N/A',
@@ -590,14 +656,27 @@ function getAllEmployeeRecords(filters) {
         totalHours: (totalHoursIdx >= 0 && row[totalHoursIdx]) || 'N/A',
         overtimeHours: (otHoursIdx >= 0 && row[otHoursIdx]) || 'N/A'
       };
+      // Grace rule (10:01-10:30 counts as 10:00)
+      const gr = applyInGrace(record.inTime, record.outTime, record.totalHours);
+      record.inTime = gr.inTime;
+      record.totalHours = gr.totalHours;
+      // google.script.run returns NULL for the whole call if any value is a Date object
+      // (e.g. Total_hours formatted as a duration), so convert every Date to text.
+      Object.keys(record).forEach(function (k) {
+        const v = record[k];
+        if (v instanceof Date) {
+          record[k] = v.getFullYear() < 1950
+            ? Utilities.formatDate(v, timezone, "HH:mm:ss")
+            : Utilities.formatDate(v, timezone, "M/d/yyyy");
+        }
+      });
       records.push(record);
     });
     
-    Logger.log(`Found ${records.length} filtered records`);
     return records.reverse();
   } catch (e) {
     Logger.log(`getAllEmployeeRecords error: ${e.message}`);
-    return [];
+    throw new Error("getAllEmployeeRecords failed: " + e.message); // shown in the UI instead of a silent empty list
   }
 }
 function handleMergedRange(sheet, cell, dateValue) {
@@ -624,12 +703,10 @@ function handleMergedRange(sheet, cell, dateValue) {
 
 function parseSingleDate(dateString) {
   if (!dateString) {
-    Logger.log(`Invalid input: dateString is empty or null`);
     return null;
   }
   try {
     const dateStr = String(dateString).trim();
-    Logger.log(`Attempting to parse date: '${dateStr}'`);
 
     const parts = dateStr.split(/[\/\-]/);
     if (parts.length === 3) {
@@ -646,24 +723,18 @@ function parseSingleDate(dateString) {
       if (!isNaN(year) && !isNaN(month) && !isNaN(day)) {
         const utcDate = new Date(Date.UTC(year, month - 1, day));
         if (!isNaN(utcDate.getTime())) {
-          Logger.log(`Parsed '${dateStr}' as YYYY-MM-DD or MM/DD/YYYY: ${utcDate.toISOString()}`);
           return utcDate;
         }
       }
-      Logger.log(`Failed to parse '${dateStr}' as YYYY-MM-DD or MM/DD/YYYY`);
     }
 
     const parsedDate = new Date(dateStr);
     if (!isNaN(parsedDate.getTime())) {
       const utcDate = new Date(Date.UTC(parsedDate.getFullYear(), parsedDate.getMonth(), parsedDate.getDate()));
-      Logger.log(`Parsed '${dateStr}' as toString or fallback format: ${utcDate.toISOString()}`);
       return utcDate;
     }
-
-    Logger.log(`Unrecognized date format: '${dateStr}'`);
     return null;
   } catch (e) {
-    Logger.log(`Error parsing date '${dateString}': ${e.message}`);
     return null;
   }
 }
@@ -767,14 +838,19 @@ function getSalaryDetails(employeeId, startDate, endDate) {
       "Overtime", "OT Amount", "Monthly Salary", "Penalty", "Advance", "Payable"
     ];
 
+    // Tolerant header match: ignores case, spaces, dots and underscores ("Advance " / "advance" / "Advance_Amount" etc.)
+    const normHdr = x => String(x).toLowerCase().replace(/[\s._]+/g, "");
     headers.forEach((header, index) => {
-      const trimmedHeader = header.trim();
-      if (trimmedHeader && requiredColumns.includes(trimmedHeader)) {
-        columnMap[trimmedHeader] = index;
-      }
+      const n = normHdr(header);
+      if (!n) return;
+      requiredColumns.forEach(col => {
+        if (!(col in columnMap) && normHdr(col) === n) columnMap[col] = index;
+      });
     });
+    // "Advance" is optional: if the sheet has no such column it is treated as ₹0
+    const OPTIONAL_COLUMNS = ["Advance"];
 
-    const missingColumns = requiredColumns.filter(col => !(col in columnMap));
+    const missingColumns = requiredColumns.filter(col => !(col in columnMap) && OPTIONAL_COLUMNS.indexOf(col) === -1);
     if (missingColumns.length > 0) {
       const suggestions = missingColumns.map(col => {
         const closeMatches = headers
@@ -917,14 +993,19 @@ function getAllSalaryDetails(startDate, endDate) {
       "Overtime", "OT Amount", "Monthly Salary", "Penalty", "Advance", "Payable"
     ];
 
+    // Tolerant header match: ignores case, spaces, dots and underscores ("Advance " / "advance" / "Advance_Amount" etc.)
+    const normHdr = x => String(x).toLowerCase().replace(/[\s._]+/g, "");
     headers.forEach((header, index) => {
-      const trimmedHeader = header.trim();
-      if (trimmedHeader && requiredColumns.includes(trimmedHeader)) {
-        columnMap[trimmedHeader] = index;
-      }
+      const n = normHdr(header);
+      if (!n) return;
+      requiredColumns.forEach(col => {
+        if (!(col in columnMap) && normHdr(col) === n) columnMap[col] = index;
+      });
     });
+    // "Advance" is optional: if the sheet has no such column it is treated as ₹0
+    const OPTIONAL_COLUMNS = ["Advance"];
 
-    const missingColumns = requiredColumns.filter(col => !(col in columnMap));
+    const missingColumns = requiredColumns.filter(col => !(col in columnMap) && OPTIONAL_COLUMNS.indexOf(col) === -1);
     if (missingColumns.length > 0) {
       const suggestions = missingColumns.map(col => {
         const closeMatches = headers

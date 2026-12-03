@@ -58,6 +58,17 @@ function formatCurrency(amount) {
 }
 
 // --- INITIALIZATION ---
+// Fit the active data tab to the visible window so only its data area scrolls
+function sizePersonalPane() {
+  document.querySelectorAll('.tab-pane.fit-pane').forEach(function(el) {
+    if (!el.classList.contains('active')) { el.style.height = ''; return; }
+    const top = el.getBoundingClientRect().top + window.scrollY;
+    el.style.height = Math.max(320, window.innerHeight - top) + 'px';
+  });
+}
+window.addEventListener('resize', sizePersonalPane);
+document.addEventListener('shown.bs.tab', function() { sizePersonalPane(); });
+
 document.addEventListener("DOMContentLoaded", function() {
   const loggedInUser = sessionStorage.getItem("attendanceUser");
   if (loggedInUser) {
@@ -135,10 +146,12 @@ function showMainApp() {
     document.getElementById("nav-salary-tab").classList.remove("d-none");
     document.getElementById("nav-leave-tab").classList.remove("d-none");
     document.getElementById("nav-leave-approval-tab").classList.remove("d-none");
+    document.getElementById("nav-overtime-tab").classList.remove("d-none");
   } 
   
   // FIX: Call this function for ALL users, not just Admins.
   // The function itself knows how to handle both roles.
+  ensureGrids(); // builds the filter bars (admin employee dropdown lives in one)
   populateEmployeeFilter(); 
   
   updatePunchButtonState();
@@ -343,8 +356,397 @@ function resetCameraModal() {
   AppState.capturedImage = null; 
 }
 
+
+// =====================================================================
+// GENERIC GRID ENGINE: global search + filters + sorting + pagination
+// =====================================================================
+const Grids = {};
+function esc(v) {
+  return String(v === undefined || v === null ? '' : v).replace(/[&<>"']/g, function(c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function ymd(d) { // local yyyy-mm-dd
+  const p = function(n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+/**
+ * cfg: {
+ *  id, toolbarEl, pagerEl, bodyEl, colspan, emptyText,
+ *  tableEl (optional, enables clickable header sorting),
+ *  columns: [{ key, sortVal(row) }]   // index matches <th>; omit key to disable sort
+ *  rowHtml(row), searchText(row),
+ *  dateOf(row) -> 'yyyy-mm-dd' | null  (adds client-side date range filter),
+ *  selects: [{ label, value(row) }]    (dropdown filters built from the data),
+ *  sorts: [{ label, key, dir }]        (sort dropdown),
+ *  defaultSort: { key, dir }
+ * }
+ */
+function createGrid(cfg) {
+  const g = { cfg: cfg, data: [], view: [], page: 1, pageSize: 10, q: '', from: '', to: '',
+              sel: {}, sort: cfg.defaultSort ? { key: cfg.defaultSort.key, dir: cfg.defaultSort.dir } : null };
+  Grids[cfg.id] = g;
+  const tb = document.getElementById(cfg.toolbarEl);
+  let h = '<div class="row g-2 align-items-end grid-toolbar mb-3">';
+  if (cfg.extraHtml) h += cfg.extraHtml;
+  h += '<div class="col-12 col-md-4 grid-search"><label class="form-label small mb-1">Search</label>' +
+       '<div class="input-group"><span class="input-group-text"><i class="bi bi-search"></i></span>' +
+       '<input type="search" class="form-control" id="' + cfg.id + '-q" placeholder="Search anything..."></div></div>';
+  if (cfg.dateOf) {
+    h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">From</label><input type="date" class="form-control" id="' + cfg.id + '-from"></div>' +
+         '<div class="col-6 col-md-2"><label class="form-label small mb-1">To</label><input type="date" class="form-control" id="' + cfg.id + '-to"></div>';
+  }
+  (cfg.selects || []).forEach(function(s, i) {
+    h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">' + esc(s.label) + '</label>' +
+         '<select class="form-select" id="' + cfg.id + '-sel' + i + '"><option value="">All</option></select></div>';
+  });
+  if (cfg.sorts && cfg.sorts.length) {
+    h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">Sort by</label><select class="form-select" id="' + cfg.id + '-sort">';
+    cfg.sorts.forEach(function(s, i) { h += '<option value="' + i + '">' + esc(s.label) + '</option>'; });
+    h += '</select></div>';
+  }
+  h += '<div class="col-6 col-md-2"><label class="form-label small mb-1">Rows per page</label>' +
+       '<select class="form-select" id="' + cfg.id + '-size"><option>10</option><option>25</option><option>50</option><option>100</option></select></div>';
+  h += '<div class="col-auto"><button class="btn btn-outline-secondary" id="' + cfg.id + '-clear" title="Clear filters"><i class="bi bi-x-circle"></i> Clear</button></div>';
+  h += '</div>';
+  const pane = tb.closest('.tab-pane');
+  const h4 = pane ? pane.querySelector(':scope > h4') : null;
+  tb.innerHTML = '<div class="filter-head"><div class="grid-title">' + esc(h4 ? h4.textContent : '') + '</div>' +
+    '<button type="button" class="btn btn-sm btn-outline-secondary" id="' + cfg.id + '-toggle" aria-expanded="true" aria-controls="' + cfg.id + '-filters">' +
+    '<i class="bi bi-funnel"></i> <span>Hide filters</span></button></div>' +
+    '<div class="filter-box" id="' + cfg.id + '-filters">' + h + '</div>';
+  document.getElementById(cfg.id + '-toggle').addEventListener('click', function() {
+    const box = document.getElementById(cfg.id + '-filters');
+    const hidden = box.classList.toggle('d-none');
+    this.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+    this.querySelector('span').textContent = hidden ? 'Show filters' : 'Hide filters';
+    this.querySelector('i').className = hidden ? 'bi bi-funnel-fill' : 'bi bi-funnel';
+  });
+
+  let timer = null;
+  document.getElementById(cfg.id + '-q').addEventListener('input', function(e) {
+    clearTimeout(timer);
+    timer = setTimeout(function() { g.q = e.target.value; g.page = 1; gridApply(g); }, 200);
+  });
+  if (cfg.dateOf) {
+    document.getElementById(cfg.id + '-from').addEventListener('change', function(e) { g.from = e.target.value; g.page = 1; gridApply(g); });
+    document.getElementById(cfg.id + '-to').addEventListener('change', function(e) { g.to = e.target.value; g.page = 1; gridApply(g); });
+  }
+  (cfg.selects || []).forEach(function(s, i) {
+    document.getElementById(cfg.id + '-sel' + i).addEventListener('change', function(e) { g.sel[i] = e.target.value; g.page = 1; gridApply(g); });
+  });
+  if (cfg.sorts && cfg.sorts.length) {
+    document.getElementById(cfg.id + '-sort').addEventListener('change', function(e) {
+      const s = cfg.sorts[parseInt(e.target.value, 10)];
+      g.sort = { key: s.key, dir: s.dir }; g.page = 1; gridApply(g);
+    });
+  }
+  document.getElementById(cfg.id + '-size').addEventListener('change', function(e) { g.pageSize = parseInt(e.target.value, 10); g.page = 1; gridApply(g); });
+  document.getElementById(cfg.id + '-clear').addEventListener('click', function() {
+    g.q = ''; g.from = ''; g.to = ''; g.sel = {}; g.page = 1;
+    document.getElementById(cfg.id + '-q').value = '';
+    if (cfg.dateOf) { document.getElementById(cfg.id + '-from').value = ''; document.getElementById(cfg.id + '-to').value = ''; }
+    (cfg.selects || []).forEach(function(s, i) { document.getElementById(cfg.id + '-sel' + i).value = ''; });
+    gridApply(g);
+  });
+
+  if (cfg.tableEl) {
+    const ths = document.querySelectorAll('#' + cfg.tableEl + ' thead th');
+    ths.forEach(function(th, i) {
+      const col = cfg.columns && cfg.columns[i];
+      if (!col || !col.key) return;
+      th.style.cursor = 'pointer';
+      th.style.whiteSpace = 'nowrap';
+      th.dataset.key = col.key;
+      th.addEventListener('click', function() {
+        if (g.sort && g.sort.key === col.key) g.sort.dir = g.sort.dir === 'asc' ? 'desc' : 'asc';
+        else g.sort = { key: col.key, dir: 'asc' };
+        g.page = 1; gridApply(g);
+      });
+    });
+  }
+  return g;
+}
+
+function gridSetData(id, data) {
+  const g = Grids[id];
+  g.data = data || [];
+  g.page = 1;
+  (g.cfg.selects || []).forEach(function(s, i) {
+    const el = document.getElementById(g.cfg.id + '-sel' + i);
+    const keep = g.sel[i] || '';
+    const vals = {};
+    g.data.forEach(function(r) { const v = s.value(r); if (v !== undefined && v !== null && v !== '') vals[v] = true; });
+    el.innerHTML = '<option value="">All</option>' + Object.keys(vals).sort().map(function(v) {
+      return '<option value="' + esc(v) + '"' + (v === keep ? ' selected' : '') + '>' + esc(v) + '</option>';
+    }).join('');
+  });
+  gridApply(g);
+}
+
+function gridApply(g) {
+  const cfg = g.cfg;
+  const q = g.q.trim().toLowerCase();
+  let rows = g.data.filter(function(r) {
+    if (cfg.dateOf && (g.from || g.to)) {
+      const d = cfg.dateOf(r);
+      if (!d) return false;
+      if (g.from && d < g.from) return false;
+      if (g.to && d > g.to) return false;
+    }
+    for (let i = 0; i < (cfg.selects || []).length; i++) {
+      if (g.sel[i] && String(cfg.selects[i].value(r)) !== g.sel[i]) return false;
+    }
+    if (q) {
+      if (r.__s === undefined) r.__s = String(cfg.searchText(r)).toLowerCase();
+      if (r.__s.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+
+  if (g.sort) {
+    const col = (cfg.columns || []).filter(function(c) { return c.key === g.sort.key; })[0];
+    const getter = col && col.sortVal ? col.sortVal : function(r) { return r[g.sort.key]; };
+    const mul = g.sort.dir === 'desc' ? -1 : 1;
+    rows = rows.map(function(r, i) { return { r: r, i: i, v: getter(r) }; }).sort(function(a, b) {
+      let x = a.v, y = b.v;
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * mul || (a.i - b.i);
+      x = String(x === undefined || x === null ? '' : x).toLowerCase();
+      y = String(y === undefined || y === null ? '' : y).toLowerCase();
+      return x.localeCompare(y, undefined, { numeric: true }) * mul || (a.i - b.i);
+    }).map(function(o) { return o.r; });
+  }
+  g.view = rows;
+
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / g.pageSize));
+  if (g.page > pages) g.page = pages;
+  const start = (g.page - 1) * g.pageSize;
+  const slice = rows.slice(start, start + g.pageSize);
+
+  const body = document.getElementById(cfg.bodyEl);
+  if (!slice.length) {
+    body.innerHTML = cfg.colspan
+      ? '<tr><td colspan="' + cfg.colspan + '" class="text-center text-muted">' + esc(cfg.emptyText || 'No records found.') + '</td></tr>'
+      : '<div class="list-group-item text-center text-muted">' + esc(cfg.emptyText || 'No records found.') + '</div>';
+  } else {
+    body.innerHTML = slice.map(cfg.rowHtml).join('');
+  }
+
+  if (cfg.tableEl) {
+    document.querySelectorAll('#' + cfg.tableEl + ' thead th').forEach(function(th) {
+      if (!th.dataset.key) return;
+      th.querySelectorAll('.sort-ind').forEach(function(n) { n.remove(); });
+      const ind = document.createElement('span');
+      ind.className = 'sort-ind ms-1 text-muted small';
+      ind.textContent = (g.sort && g.sort.key === th.dataset.key) ? (g.sort.dir === 'asc' ? '▲' : '▼') : '⇅';
+      th.appendChild(ind);
+    });
+  }
+  gridRenderPager(g, total, pages, start, slice.length);
+  sizePersonalPane();
+}
+
+function gridRenderPager(g, total, pages, start, shown) {
+  const el = document.getElementById(g.cfg.pagerEl);
+  if (!total) { el.innerHTML = '<div class="small text-muted">0 results</div>'; return; }
+  const nums = [];
+  const add = function(p) { if (nums.indexOf(p) === -1 && p >= 1 && p <= pages) nums.push(p); };
+  add(1); add(2); for (let p = g.page - 1; p <= g.page + 1; p++) add(p); add(pages - 1); add(pages);
+  nums.sort(function(a, b) { return a - b; });
+  let items = '<li class="page-item' + (g.page === 1 ? ' disabled' : '') + '"><a class="page-link" href="#" data-p="' + (g.page - 1) + '">&laquo;</a></li>';
+  let prev = 0;
+  nums.forEach(function(p) {
+    if (p - prev > 1) items += '<li class="page-item disabled"><span class="page-link">…</span></li>';
+    items += '<li class="page-item' + (p === g.page ? ' active' : '') + '"><a class="page-link" href="#" data-p="' + p + '">' + p + '</a></li>';
+    prev = p;
+  });
+  items += '<li class="page-item' + (g.page === pages ? ' disabled' : '') + '"><a class="page-link" href="#" data-p="' + (g.page + 1) + '">&raquo;</a></li>';
+  el.innerHTML = '<div class="d-flex flex-wrap justify-content-between align-items-center gap-2">' +
+    '<div class="small text-muted">Showing ' + (start + 1) + '–' + (start + shown) + ' of ' + total + (total !== g.data.length ? ' (filtered from ' + g.data.length + ')' : '') + '</div>' +
+    '<nav><ul class="pagination pagination-sm mb-0">' + items + '</ul></nav></div>';
+  el.querySelectorAll('a.page-link').forEach(function(a) {
+    a.addEventListener('click', function(e) {
+      e.preventDefault();
+      const p = parseInt(a.dataset.p, 10);
+      if (p >= 1 && p <= pages && p !== g.page) { g.page = p; gridApply(g); }
+    });
+  });
+}
+
+function hoursNum(v) {
+  if (v === undefined || v === null || v === '' || v === 'N/A') return 0;
+  if (typeof v === 'number') return v;
+  const s = String(v);
+  if (s.indexOf(':') !== -1) { const p = s.split(':'); return (parseInt(p[0], 10) || 0) + (parseInt(p[1], 10) || 0) / 60; }
+  return parseFloat(s) || 0;
+}
+function moneyNum(v) { return typeof v === 'number' ? v : (parseFloat(String(v === undefined || v === null ? '' : v).replace(/[^0-9.\-]/g, '')) || 0); }
+function mdyToYmd(s) { // "MM/dd/yyyy" -> yyyy-mm-dd
+  const m = String(s || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (!m) return null;
+  return m[3] + '-' + (m[1].length < 2 ? '0' : '') + m[1] + '-' + (m[2].length < 2 ? '0' : '') + m[2];
+}
+
+function ensureGrids() {
+  if (Grids.personal) return;
+  createGrid({
+    id: 'personal', toolbarEl: 'personal-toolbar', pagerEl: 'personal-pager', bodyEl: 'personal-records-container',
+    emptyText: 'No records found.',
+    dateOf: function(r) { return r.__d; },
+    selects: [{ label: 'Status', value: function(r) { return r.dayStatus; } }],
+    columns: [
+      { key: 'ts' }, { key: 'work' }
+    ],
+    sorts: [
+      { label: 'Date: Newest first', key: 'ts', dir: 'desc' },
+      { label: 'Date: Oldest first', key: 'ts', dir: 'asc' },
+      { label: 'Work hours: High → Low', key: 'work', dir: 'desc' },
+      { label: 'Work hours: Low → High', key: 'work', dir: 'asc' }
+    ],
+    defaultSort: { key: 'ts', dir: 'desc' },
+    searchText: function(r) {
+      return [r.__dateStr, r.dayStatus, r.inTime, r.outTime, formatTimeWithAMPM(r.inTime), formatTimeWithAMPM(r.outTime),
+              r.inLocation, r.outLocation, r.inGeofenceStatus, r.outGeofenceStatus, r.overtimePermit, r.leaveApproved,
+              formatTime(r.totalHours), formatTime(r.overtimeHours)].join(' ');
+    },
+    rowHtml: personalRowHtml
+  });
+  createGrid({
+    id: 'admin', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">Start date</label><input type="date" id="admin-start-date" class="form-control" aria-label="Start Date"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">End date</label><input type="date" id="admin-end-date" class="form-control" aria-label="End Date"></div>' +
+      '<div class="col-12 col-md-3"><label class="form-label small mb-1">Employee</label><select id="admin-employee-filter" class="form-select" aria-label="Employee Filter"><option value="">All Employees</option></select></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadAdminRecords()"><i class="bi bi-funnel"></i> Load</button></div>' +
+      '<div class="w-100"></div>',
+    toolbarEl: 'admin-toolbar', pagerEl: 'admin-pager', bodyEl: 'admin-records-table', tableEl: 'admin-table',
+    colspan: 20, emptyText: 'No records found.',
+    selects: [{ label: 'Day status', value: function(r) { return r.dayStatus; } }],
+    sorts: [
+      { label: 'Latest first', key: 'ts', dir: 'desc' },
+      { label: 'Oldest first', key: 'ts', dir: 'asc' },
+      { label: 'Name: A → Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'name', dir: 'desc' },
+      { label: 'Employee ID: A → Z', key: 'employeeId', dir: 'asc' },
+      { label: 'Employee ID: Z → A', key: 'employeeId', dir: 'desc' }
+    ],
+    defaultSort: { key: 'ts', dir: 'desc' },
+    columns: [
+      { key: 'ts' }, { key: 'employeeId' }, { key: 'name' },
+      { key: 'inTime' }, { key: 'outTime' }, {}, {}, {}, {}, {}, {},
+      { key: 'inLocation' }, { key: 'outLocation' }, { key: 'inGeofenceStatus' }, { key: 'outGeofenceStatus' },
+      { key: 'dayStatus' }, { key: 'overtimePermit' }, { key: 'leaveApproved' },
+      { key: 'totalHours', sortVal: function(r) { return hoursNum(r.totalHours); } },
+      { key: 'overtimeHours', sortVal: function(r) { return hoursNum(r.overtimeHours); } }
+    ],
+    searchText: function(r) {
+      return [r.timestamp, r.employeeId, r.name, formatTimeWithAMPM(r.inTime), formatTimeWithAMPM(r.outTime), r.inLocation, r.outLocation,
+              r.inGeofenceStatus, r.outGeofenceStatus, r.dayStatus, r.overtimePermit, r.leaveApproved,
+              formatTime(r.totalHours), formatTime(r.overtimeHours)].join(' ');
+    },
+    rowHtml: adminRowHtml
+  });
+  createGrid({
+    id: 'ot', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">Start date</label><input type="date" id="ot-start-date" class="form-control"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">End date</label><input type="date" id="ot-end-date" class="form-control"></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadOvertimeRecords()"><i class="bi bi-funnel"></i> Load</button></div>',
+    toolbarEl: 'ot-toolbar', pagerEl: 'ot-pager', bodyEl: 'ot-records-table', tableEl: 'ot-table',
+    colspan: 11, emptyText: 'No overtime found for this period.',
+    selects: [{ label: 'Status', value: function(r) { return r.status; } }],
+    sorts: [
+      { label: 'Latest first', key: 'ymd', dir: 'desc' },
+      { label: 'Oldest first', key: 'ymd', dir: 'asc' },
+      { label: 'Name: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z \u2192 A', key: 'name', dir: 'desc' },
+      { label: 'Most OT first', key: 'totalMins', dir: 'desc' },
+      { label: 'Least OT first', key: 'totalMins', dir: 'asc' }
+    ],
+    defaultSort: { key: 'ymd', dir: 'desc' },
+    columns: [
+      { key: 'ymd' }, { key: 'employeeId' }, { key: 'name' }, { key: 'inTime' }, { key: 'outTime' },
+      { key: 'earlyMins' }, { key: 'lateMins' }, { key: 'totalMins' },
+      { key: 'paidOT', sortVal: function(r) { return hoursNum(r.paidOT); } }, { key: 'status' }, {}
+    ],
+    searchText: function(r) { return [r.date, r.employeeId, r.name, formatTimeWithAMPM(r.inTime), formatTimeWithAMPM(r.outTime), r.morningOT, r.eveningOT, r.totalOT, r.paidOT, r.status].join(' '); },
+    rowHtml: function(r) {
+      return '<tr><td>' + esc(r.date) + '</td><td>' + esc(r.employeeId) + '</td><td>' + esc(r.name) + '</td>' +
+        '<td>' + formatTimeWithAMPM(r.inTime) + '</td><td>' + formatTimeWithAMPM(r.outTime) + '</td>' +
+        '<td>' + (r.earlyMins > 0 ? esc(r.morningOT) : '\u2014') + '</td><td>' + (r.lateMins > 0 ? esc(r.eveningOT) : '\u2014') + '</td>' +
+        '<td><b>' + esc(r.totalOT) + '</b></td><td>' + esc(r.paidOT) + '</td><td>' + pill(r.status) + '</td>' +
+        '<td><button class="btn btn-sm btn-outline-primary py-0" onclick="openOvertimeFor(\'' + esc(r.employeeId) + '\',\'' + esc(r.ymd) + '\')"><i class="bi bi-pencil-square"></i> Review</button></td></tr>';
+    }
+  });
+  createGrid({
+    id: 'pending', toolbarEl: 'pending-toolbar', pagerEl: 'pending-pager', bodyEl: 'leave-approval-table', tableEl: 'pending-table',
+    colspan: 6, emptyText: 'No pending leave requests.',
+    dateOf: function(r) { return mdyToYmd(r.fromDate); },
+    selects: [{ label: 'Leave type', value: function(r) { return r.leaveType; } }],
+    sorts: [
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
+      { label: 'From date: Newest', key: 'from', dir: 'desc' },
+      { label: 'From date: Oldest', key: 'from', dir: 'asc' }
+    ],
+    columns: [
+      { key: 'employeeName' }, { key: 'from' },
+      { key: 'toYmd' }, { key: 'leaveType' }, { key: 'reason' }, {}
+    ],
+    searchText: function(r) { return [r.employeeName, r.employeeId, r.fromDate, r.toDate, r.leaveType, r.leaveTime, r.reason].join(' '); },
+    rowHtml: pendingRowHtml
+  });
+  createGrid({
+    id: 'onleave', toolbarEl: 'onleave-toolbar', pagerEl: 'onleave-pager', bodyEl: 'leave-records-table', tableEl: 'onleave-table',
+    colspan: 4, emptyText: 'No employees on leave.',
+    selects: [{ label: 'Leave status', value: function(r) { return r.leaveStatus; } }],
+    sorts: [
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
+      { label: 'Employee ID: A → Z', key: 'employeeId', dir: 'asc' },
+      { label: 'Employee ID: Z → A', key: 'employeeId', dir: 'desc' }
+    ],
+    columns: [{ key: 'employeeId' }, { key: 'employeeName' }, { key: 'leaveStatus' }, { key: 'date' }],
+    searchText: function(r) { return [r.employeeId, r.employeeName, r.leaveStatus, r.date].join(' '); },
+    rowHtml: function(r) {
+      return '<tr><td>' + esc(r.employeeId) + '</td><td>' + esc(r.employeeName) + '</td><td>' + esc(r.leaveStatus) + '</td><td>' + esc(r.date) + '</td></tr>';
+    }
+  });
+  createGrid({
+    id: 'salary', toolbarEl: 'salary-toolbar', pagerEl: 'salary-pager', bodyEl: 'all-salary-details-table', tableEl: 'salary-table',
+    colspan: 14, emptyText: 'No salary records.',
+    sorts: [
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
+      { label: 'Payable: High → Low', key: 'payableN', dir: 'desc' },
+      { label: 'Payable: Low → High', key: 'payableN', dir: 'asc' }
+    ],
+    defaultSort: { key: 'employeeName', dir: 'asc' },
+    columns: [
+      { key: 'employeeName' }, { key: 'totalNoOfDays' }, { key: 'noOfSunday' }, { key: 'presentDays' }, { key: 'absentDays' }, { key: 'holidays' },
+      { key: 'plannedWorkingHours', sortVal: function(r) { return hoursNum(r.plannedWorkingHours); } },
+      { key: 'actualWorkingHours', sortVal: function(r) { return hoursNum(r.actualWorkingHours); } },
+      { key: 'overtime', sortVal: function(r) { return hoursNum(r.overtime); } },
+      { key: 'otAmount', sortVal: function(r) { return moneyNum(r.otAmount); } },
+      { key: 'monthlySalary', sortVal: function(r) { return moneyNum(r.monthlySalary); } },
+      { key: 'penalty', sortVal: function(r) { return moneyNum(r.penalty); } },
+      { key: 'advance', sortVal: function(r) { return moneyNum(r.advance); } },
+      { key: 'payableN' }
+    ],
+    searchText: function(r) { return [r.employeeName, r.totalNoOfDays, r.presentDays, r.absentDays, r.holidays, formatCurrency(r.monthlySalary), formatCurrency(r.payable)].join(' '); },
+    rowHtml: function(r) {
+      return '<tr><td>' + esc(r.employeeName) + '</td><td>' + esc(r.totalNoOfDays) + '</td><td>' + esc(r.noOfSunday) + '</td><td>' + esc(r.presentDays) +
+        '</td><td>' + esc(r.absentDays) + '</td><td>' + esc(r.holidays) + '</td><td>' + formatTime(r.plannedWorkingHours) + '</td><td>' + formatTime(r.actualWorkingHours) +
+        '</td><td>' + formatTime(r.overtime) + '</td><td>' + formatCurrency(r.otAmount) + '</td><td>' + formatCurrency(r.monthlySalary) +
+        '</td><td>' + formatCurrency(r.penalty) + '</td><td>' + formatCurrency(r.advance) + '</td><td>' + formatCurrency(r.payable) + '</td></tr>';
+    }
+  });
+}
+
+
 // --- RECORDS VIEW ---
 function loadPersonalRecords() {
+  ensureGrids();
   showLoader("Loading your records...");
   google.script.run.withSuccessHandler(renderPersonalRecords).withFailureHandler(function(error) {
     hideLoader();
@@ -355,63 +757,63 @@ function loadPersonalRecords() {
 
 function renderPersonalRecords(records) {
   hideLoader();
-  const container = document.getElementById('personal-records-container');
-  
-  if (!records || records.length === 0) {
-    container.innerHTML = '<div class="list-group-item text-center">No records found.</div>';
-    return;
-  }
-
-  let htmlOutput = '';
-
-  records.forEach(function(record, index) {
-    try {
-      // Logic for badge colors
-      const status = record.dayStatus || 'Present';
-      const badgeClass = status === 'Full Day' ? 'success' : status === 'Half Day' ? 'warning' : 'secondary';
-      
-      // Safe Date parsing
-      const dateDisplay = record.timestamp ? new Date(record.timestamp).toLocaleDateString() : "Unknown Date";
-
-      htmlOutput += '<div class="list-group-item mb-2 shadow-sm border-start border-4 border-info">' +
-           '<div class="d-flex justify-content-between align-items-center">' +
-             '<h6 class="mb-0 fw-bold text-primary">' + dateDisplay + '</h6>' +
-             '<span class="badge bg-' + badgeClass + '">' + status + '</span>' +
-           '</div>' +
-           '<div class="row mt-2 small">' +
-             '<div class="col-6 border-end">' +
-               '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(record.inTime) + '</div>' +
-               '<div class="text-muted">' + (record.inLocation || 'No Loc') + '</div>' +
-               (record.inImageUrl && record.inImageUrl !== 'N/A' ? '<a href="' + record.inImageUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
-             '</div>' +
-             '<div class="col-6">' +
-               '<div><i class="bi bi-box-arrow-left text-danger"></i> <b>Out:</b> ' + formatTimeWithAMPM(record.outTime) + '</div>' +
-               '<div class="text-muted">' + (record.outLocation || 'No Loc') + '</div>' +
-               (record.outImageUrl && record.outImageUrl !== 'N/A' ? '<a href="' + record.outImageUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
-             '</div>' +
-           '</div>' +
-           '<div class="mt-2 pt-2 border-top d-flex justify-content-between small">' +
-             '<span><b>Work:</b> ' + formatTime(record.totalHours) + '</span>' +
-             '<span><b>OT:</b> ' + formatTime(record.overtimeHours) + '</span>' +
-           '</div>' +
-         '</div>';
-    } catch (err) {
-      console.error("Error rendering row " + index + ": ", err);
-      // Row is skipped to prevent app crash
-    }
+  ensureGrids();
+  (records || []).forEach(function(r) {
+    const d = r.timestamp ? new Date(r.timestamp) : null; // server sends UTC-midnight ISO
+    if (d && !isNaN(d.getTime())) {
+      r.__d = d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2);
+      r.__dateStr = (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '/' + d.getUTCFullYear();
+      r.ts = d.getTime();
+    } else { r.__d = null; r.__dateStr = 'Unknown Date'; r.ts = 0; }
+    r.work = hoursNum(r.totalHours);
   });
+  gridSetData('personal', records || []);
+  sizePersonalPane();
+}
 
-  container.innerHTML = htmlOutput;
+function personalRowHtml(record) {
+  const status = record.dayStatus || 'Present';
+  const badgeClass = status === 'Full Day' ? 'success' : status === 'Half Day' ? 'warning' : 'secondary';
+  return '<div class="list-group-item mb-2 shadow-sm border-start border-4 border-info">' +
+       '<div class="d-flex justify-content-between align-items-center">' +
+         '<h6 class="mb-0 fw-bold text-primary">' + esc(record.__dateStr) + '</h6>' +
+         '<span class="badge bg-' + badgeClass + '">' + esc(status) + '</span>' +
+       '</div>' +
+       '<div class="row mt-2 small">' +
+         '<div class="col-6 border-end">' +
+           '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(record.inTime) + '</div>' +
+           '<div class="text-muted">' + esc(record.inLocation || 'No Loc') + '</div>' +
+           (record.inImageUrl && record.inImageUrl !== 'N/A' ? '<a href="' + esc(record.inImageUrl) + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
+         '</div>' +
+         '<div class="col-6">' +
+           '<div><i class="bi bi-box-arrow-left text-danger"></i> <b>Out:</b> ' + formatTimeWithAMPM(record.outTime) + '</div>' +
+           '<div class="text-muted">' + esc(record.outLocation || 'No Loc') + '</div>' +
+           (record.outImageUrl && record.outImageUrl !== 'N/A' ? '<a href="' + esc(record.outImageUrl) + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
+         '</div>' +
+       '</div>' +
+       '<div class="mt-2 pt-2 border-top d-flex justify-content-between small">' +
+         '<span><b>Work:</b> ' + formatTime(record.totalHours) + '</span>' +
+         '<span><b>OT:</b> ' + formatTime(record.overtimeHours) + '</span>' +
+       '</div>' +
+     '</div>';
 }
 
 // --- ADMIN RECORDS ---
 function loadAdminRecords() {
+  ensureGrids();
+  const sd = document.getElementById('admin-start-date'), ed = document.getElementById('admin-end-date');
+  if (!sd.value && !ed.value && !sd.dataset.init) { // first open: current month only (much faster)
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+    ed.value = ymd(n);
+    sd.dataset.init = '1';
+  }
   showLoader("Loading employee records...");
   const filters = {
-    employeeId: document.getElementById('admin-search').value,
+    employeeId: document.getElementById('admin-employee-filter').value,
     startDate: document.getElementById('admin-start-date').value,
     endDate: document.getElementById('admin-end-date').value,
-    employeeFilter: document.getElementById('admin-employee-filter').value
+    employeeFilter: ''
   };
   google.script.run.withSuccessHandler(renderAdminRecords).withFailureHandler(function(error) {
     hideLoader();
@@ -422,35 +824,76 @@ function loadAdminRecords() {
 
 function renderAdminRecords(records) {
   hideLoader();
-  const tableBody = document.getElementById('admin-records-table');
-  if (!records || records.length === 0) {
-    tableBody.innerHTML = '<tr><td colspan="20" class="text-center">No records found.</td></tr>';
-    return;
+  ensureGrids();
+  (records || []).forEach(function(r) {
+    const t = Date.parse(String(r.timestamp).replace(', ', ' '));
+    r.ts = isNaN(t) ? 0 : t;
+  });
+  gridSetData('admin', records || []);
+}
+
+function pill(v) {
+  const t = String(v === undefined || v === null || v === '' ? 'N/A' : v), l = t.toLowerCase();
+  const c = (l === 'n/a') ? 'na' : /(full day|present|in range|approved|office)/.test(l) ? 'ok' : /(half|pending|late|partly)/.test(l) ? 'warn' : /(absent|out of range|rejected|outside)/.test(l) ? 'bad' : 'na';
+  return '<span class="pill pill-' + c + '">' + esc(t) + '</span>';
+}
+
+function adminRowHtml(record) {
+  const link = function(u) { return (u && u !== 'N/A') ? '<a href="' + esc(u) + '" target="_blank">View</a>' : 'N/A'; };
+  return '<tr>' +
+         '<td>' + esc(record.timestamp) + '</td>' +
+         '<td>' + esc(record.employeeId) + '</td>' +
+         '<td>' + esc(record.name) + '</td>' +
+         '<td>' + formatTimeWithAMPM(record.inTime) + '</td>' +
+         '<td>' + formatTimeWithAMPM(record.outTime) + '</td>' +
+         '<td>' + esc(record.inLatitude) + '</td>' +
+         '<td>' + esc(record.inLongitude) + '</td>' +
+         '<td>' + esc(record.outLatitude) + '</td>' +
+         '<td>' + esc(record.outLongitude) + '</td>' +
+         '<td>' + link(record.inImageUrl) + '</td>' +
+         '<td>' + link(record.outImageUrl) + '</td>' +
+         '<td>' + esc(record.inLocation) + '</td>' +
+         '<td>' + esc(record.outLocation) + '</td>' +
+         '<td>' + pill(record.inGeofenceStatus) + '</td>' +
+         '<td>' + pill(record.outGeofenceStatus) + '</td>' +
+         '<td>' + pill(record.dayStatus) + '</td>' +
+         '<td>' + esc(record.overtimePermit) + '</td>' +
+         '<td>' + esc(record.leaveApproved) + '</td>' +
+         '<td>' + formatTime(record.totalHours) + '</td>' +
+         '<td>' + formatTime(record.overtimeHours) + '</td>' +
+       '</tr>';
+}
+
+
+// --- OVERTIME TAB (admin) ---
+var otLoaded = false;
+function loadOvertimeRecords() {
+  if (AppState.user.role !== "Admin") return;
+  ensureGrids();
+  const sd = document.getElementById('ot-start-date'), ed = document.getElementById('ot-end-date');
+  if (!sd.value && !ed.value && !sd.dataset.init) { // first open: current month
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+    ed.value = ymd(n);
+    sd.dataset.init = '1';
   }
-  tableBody.innerHTML = records.map(function(record) {
-    return '<tr>' +
-           '<td>' + record.timestamp + '</td>' +
-           '<td>' + record.employeeId + '</td>' +
-           '<td>' + record.name + '</td>' +
-           '<td>' + formatTimeWithAMPM(record.inTime) + '</td>' +
-           '<td>' + formatTimeWithAMPM(record.outTime) + '</td>' +
-           '<td>' + record.inLatitude + '</td>' +
-           '<td>' + record.inLongitude + '</td>' +
-           '<td>' + record.outLatitude + '</td>' +
-           '<td>' + record.outLongitude + '</td>' +
-           '<td>' + (record.inImageUrl !== 'N/A' ? '<a href="' + record.inImageUrl + '" target="_blank">View</a>' : 'N/A') + '</td>' +
-           '<td>' + (record.outImageUrl !== 'N/A' ? '<a href="' + record.outImageUrl + '" target="_blank">View</a>' : 'N/A') + '</td>' +
-           '<td>' + record.inLocation + '</td>' +
-           '<td>' + record.outLocation + '</td>' +
-           '<td>' + record.inGeofenceStatus + '</td>' +
-           '<td>' + record.outGeofenceStatus + '</td>' +
-           '<td>' + record.dayStatus + '</td>' +
-           '<td>' + record.overtimePermit + '</td>' +
-           '<td>' + record.leaveApproved + '</td>' +
-           '<td>' + formatTime(record.totalHours) + '</td>' +
-           '<td>' + formatTime(record.overtimeHours) + '</td>' +
-         '</tr>';
-  }).join('');
+  showLoader("Loading overtime...");
+  google.script.run.withSuccessHandler(function(records) {
+    hideLoader();
+    otLoaded = true;
+    gridSetData('ot', records || []);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load overtime: " + error.message);
+  }).getOvertimeRecords({ startDate: sd.value, endDate: ed.value });
+}
+
+// Open the Overtime modal pre-filled for one employee/date
+function openOvertimeFor(employeeId, dateYmd) {
+  openLeaveOvertimeModal();
+  document.getElementById('overtime-employee').value = employeeId;
+  document.getElementById('overtime-date').value = dateYmd;
+  fetchOvertimeDetailsForAdmin();
 }
 
 // --- OVERTIME ---
@@ -589,7 +1032,7 @@ function submitOvertime() {
     alert(result.message);
     if (result.status === 'success') {
       bootstrap.Modal.getInstance(document.getElementById('leaveOvertimeModal')).hide();
-      loadPersonalRecords();
+      if (otLoaded && AppState.user.role === 'Admin') loadOvertimeRecords(); else loadPersonalRecords();
     }
   }).withFailureHandler(function(error) {
     hideLoader();
@@ -598,6 +1041,7 @@ function submitOvertime() {
 }
 
 function loadEmployeesOnLeave() {
+  ensureGrids();
   showLoader("Loading leave records...");
   const targetDate = document.getElementById('leave-filter-date').value;
   google.script.run.withSuccessHandler(renderLeaveRecords).withFailureHandler(function(error) {
@@ -609,19 +1053,8 @@ function loadEmployeesOnLeave() {
 
 function renderLeaveRecords(records) {
   hideLoader();
-  const tableBody = document.getElementById('leave-records-table');
-  if (!records || records.length === 0) {
-    tableBody.innerHTML = '<tr><td colspan="4" class="text-center">No employees on leave.</td></tr>';
-    return;
-  }
-  tableBody.innerHTML = records.map(function(record) {
-    return '<tr>' +
-           '<td>' + record.employeeId + '</td>' +
-           '<td>' + record.employeeName + '</td>' +
-           '<td>' + record.leaveStatus + '</td>' +
-           '<td>' + record.date + '</td>' +
-         '</tr>';
-  }).join('');
+  ensureGrids();
+  gridSetData('onleave', records || []);
 }
 
 // --- SALARY DETAILS ---
@@ -645,6 +1078,13 @@ function loadSalaryTab() {
   loadEmployeeList();
 }
 
+// Only one salary view at a time: a single employee card OR the all-employees table
+function showSalaryView(mode) {
+  document.getElementById('salary-details-container').classList.toggle('d-none', mode !== 'single');
+  document.getElementById('all-salary-details-container').classList.toggle('d-none', mode !== 'all');
+  sizePersonalPane();
+}
+
 function loadSalaryDetails() {
   const employeeId = document.getElementById('salary-employee').value || AppState.user.employeeId;
   const startDate = document.getElementById('salary-start-date').value;
@@ -653,6 +1093,7 @@ function loadSalaryDetails() {
     alert("Please select an employee and date range.");
     return;
   }
+  showSalaryView('single');
   showLoader("Loading salary details...");
   google.script.run.withSuccessHandler(renderSalaryDetails).withFailureHandler(function(error) {
     hideLoader();
@@ -669,25 +1110,22 @@ function renderSalaryDetails(response) {
     container.innerHTML = '<div class="text-center">' + data.message + '</div>';
     return;
   }
-  container.innerHTML = '<h5>Salary Details for ' + data.employeeName + ' (' + data.startDate + ' to ' + data.endDate + ')</h5>' +
-    '<div class="row">' +
-      '<div class="col-md-6">' +
-        '<p><strong>Total No. of Days:</strong> ' + data.totalNoOfDays + '</p>' +
-        '<p><strong>No. of Sundays:</strong> ' + data.noOfSunday + '</p>' +
-        '<p><strong>Present Days:</strong> ' + data.presentDays + '</p>' +
-        '<p><strong>Absent Days:</strong> ' + data.absentDays + '</p>' +
-        '<p><strong>Holidays:</strong> ' + data.holidays + '</p>' +
-      '</div>' +
-      '<div class="col-md-6">' +
-        '<p><strong>Planned Working Hours:</strong> ' + formatTime(data.plannedWorkingHours) + '</p>' +
-        '<p><strong>Actual Working Hours:</strong> ' + formatTime(data.actualWorkingHours) + '</p>' +
-        '<p><strong>Overtime:</strong> ' + formatTime(data.overtime) + '</p>' +
-        '<p><strong>OT Amount:</strong> ' + formatCurrency(data.otAmount) + '</p>' +
-        '<p><strong>Monthly Salary:</strong> ' + formatCurrency(data.monthlySalary) + '</p>' +
-        '<p><strong>Penalty:</strong> ' + formatCurrency(data.penalty) + '</p>' +
-        '<p><strong>Advance:</strong> ' + formatCurrency(data.advance) + '</p>' +
-        '<p><strong>Payable:</strong> ' + formatCurrency(data.payable) + '</p>' +
-      '</div>' +
+  const tile = function(k, v, cls) { return '<div class="sal-tile ' + (cls || '') + '"><div class="k">' + k + '</div><div class="v">' + v + '</div></div>'; };
+  container.innerHTML = '<div class="sal-title">Salary Details for ' + esc(data.employeeName) + ' <span class="text-muted fw-normal small">(' + esc(data.startDate) + ' to ' + esc(data.endDate) + ')</span></div>' +
+    '<div class="sal-grid">' +
+      tile('Total No. of Days', esc(data.totalNoOfDays)) +
+      tile('No. of Sundays', esc(data.noOfSunday)) +
+      tile('Present Days', esc(data.presentDays)) +
+      tile('Absent Days', esc(data.absentDays), 'warn') +
+      tile('Holidays', esc(data.holidays)) +
+      tile('Planned Working Hours', formatTime(data.plannedWorkingHours)) +
+      tile('Actual Working Hours', formatTime(data.actualWorkingHours)) +
+      tile('Overtime', formatTime(data.overtime)) +
+      tile('OT Amount', formatCurrency(data.otAmount), 'money') +
+      tile('Monthly Salary', formatCurrency(data.monthlySalary), 'money') +
+      tile('Penalty', formatCurrency(data.penalty), 'warn') +
+      tile('Advance', formatCurrency(data.advance), 'warn') +
+      tile('Payable', formatCurrency(data.payable), 'pay') +
     '</div>';
 }
 
@@ -698,43 +1136,22 @@ function loadAllSalaryDetails() {
     alert("Please select a date range.");
     return;
   }
+  showSalaryView('all');
   showLoader("Loading all salary details...");
   google.script.run.withSuccessHandler(renderAllSalaryDetails).withFailureHandler(function(error) {
     hideLoader();
     console.error("loadAllSalaryDetails error: " + error.message);
-    document.getElementById('all-salary-details-container').innerHTML = '<div class="text-center text-danger">Error: ' + error.message + '</div>';
+    alert('Could not load salary details: ' + error.message);
   }).getAllSalaryDetails(startDate, endDate);
 }
 
 function renderAllSalaryDetails(response) {
   hideLoader();
+  ensureGrids();
   const data = JSON.parse(response);
-  const container = document.getElementById('all-salary-details-container');
-  const tableBody = document.getElementById('all-salary-details-table');
-  if (data.message) {
-    container.classList.remove('d-none');
-    tableBody.innerHTML = '<tr><td colspan="14" class="text-center">' + data.message + '</td></tr>';
-    return;
-  }
-  container.classList.remove('d-none');
-  tableBody.innerHTML = data.records.map(function(record) {
-    return '<tr>' +
-           '<td>' + record.employeeName + '</td>' +
-           '<td>' + record.totalNoOfDays + '</td>' +
-           '<td>' + record.noOfSunday + '</td>' +
-           '<td>' + record.presentDays + '</td>' +
-           '<td>' + record.absentDays + '</td>' +
-           '<td>' + record.holidays + '</td>' +
-           '<td>' + formatTime(record.plannedWorkingHours) + '</td>' +
-           '<td>' + formatTime(record.actualWorkingHours) + '</td>' +
-           '<td>' + formatTime(record.overtime) + '</td>' +
-           '<td>' + formatCurrency(record.otAmount) + '</td>' +
-           '<td>' + formatCurrency(record.monthlySalary) + '</td>' +
-           '<td>' + formatCurrency(record.penalty) + '</td>' +
-           '<td>' + formatCurrency(record.advance) + '</td>' +
-           '<td>' + formatCurrency(record.payable) + '</td>' +
-         '</tr>';
-  }).join('');
+  if (data.message) { gridSetData('salary', []); return; }
+  (data.records || []).forEach(function(r) { r.payableN = moneyNum(r.payable); });
+  gridSetData('salary', data.records || []);
 }
 
 // --- NEW LEAVE APPLICATION FUNCTIONS ---
@@ -826,6 +1243,7 @@ function submitLeaveApplication() {
 
 function loadPendingLeaveRequests() {
   if (AppState.user.role !== "Admin") return;
+  ensureGrids();
   showLoader("Loading pending requests...");
   google.script.run.withSuccessHandler(renderPendingRequests).withFailureHandler(function(error) {
     hideLoader();
@@ -836,34 +1254,24 @@ function loadPendingLeaveRequests() {
 
 function renderPendingRequests(requests) {
   hideLoader();
-  const tableBody = document.getElementById('leave-approval-table');
-  
-  if (!requests || requests.length === 0) {
-    tableBody.innerHTML = '<tr><td colspan="6" class="text-center">No pending leave requests.</td></tr>';
-    return;
-  }
+  ensureGrids();
+  (requests || []).forEach(function(r) { r.from = mdyToYmd(r.fromDate) || ''; r.toYmd = mdyToYmd(r.toDate) || ''; });
+  gridSetData('pending', requests || []);
+}
 
-  tableBody.innerHTML = requests.map(function(req) {
-    // Determine how to display the time info
-    let timeDisplay = "";
-    if (req.leaveType === "Early Leave") {
-      timeDisplay = ` at <span class="fw-bold">${req.leaveTime}</span>`;
-    }
-
-    return '<tr>' +
-           '<td>' + req.employeeName + ' <br><small class="text-muted">(' + req.employeeId + ')</small></td>' +
-           '<td>' + req.fromDate + '</td>' +
-           '<td>' + req.toDate + '</td>' +
-           '<td><span class="badge bg-info text-dark">' + req.leaveType + '</span>' + timeDisplay + '</td>' +
-           '<td>' + req.reason + '</td>' +
-           '<td>' +
-             `<div class="btn-group" role="group">` +
-               `<button class="btn btn-sm btn-success" onclick="handleApproval(${req.rowNum}, 'Approved')"><i class="bi bi-check-lg"></i></button>` +
-               `<button class="btn btn-sm btn-danger" onclick="handleApproval(${req.rowNum}, 'Rejected')"><i class="bi bi-x-lg"></i></button>` +
-             `</div>` +
-           '</td>' +
-         '</tr>';
-  }).join('');
+function pendingRowHtml(req) {
+  const timeDisplay = req.leaveType === "Early Leave" ? ' at <span class="fw-bold">' + esc(req.leaveTime) + '</span>' : '';
+  return '<tr>' +
+         '<td>' + esc(req.employeeName) + ' <br><small class="text-muted">(' + esc(req.employeeId) + ')</small></td>' +
+         '<td>' + esc(req.fromDate) + '</td>' +
+         '<td>' + esc(req.toDate) + '</td>' +
+         '<td><span class="badge bg-info text-dark">' + esc(req.leaveType) + '</span>' + timeDisplay + '</td>' +
+         '<td>' + esc(req.reason) + '</td>' +
+         '<td><div class="btn-group" role="group">' +
+           '<button class="btn btn-sm btn-success" onclick="handleApproval(' + req.rowNum + ', \'Approved\')"><i class="bi bi-check-lg"></i></button>' +
+           '<button class="btn btn-sm btn-danger" onclick="handleApproval(' + req.rowNum + ', \'Rejected\')"><i class="bi bi-x-lg"></i></button>' +
+         '</div></td>' +
+       '</tr>';
 }
 
 function handleApproval(rowNum, status) {
