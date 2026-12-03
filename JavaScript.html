@@ -353,6 +353,26 @@ function loadPersonalRecords() {
   }).getPersonalRecords(AppState.user.employeeId);
 }
 
+// Punch-in between 10:00 and 10:30 is treated as 10:00 AM (display + work hours)
+function adjustInTime(inTime) {
+  if (!inTime || inTime === "N/A" || String(inTime).indexOf(":") === -1) return { time: inTime, shiftHrs: 0 };
+  const p = String(inTime).split(":");
+  const mins = parseInt(p[0]) * 60 + parseInt(p[1] || 0) + (parseInt(p[2] || 0) / 60);
+  if (mins >= 600 && mins <= 630) {
+    return { time: "10:00:00", shiftHrs: (mins - 600) / 60 }; // grace minutes credited as worked
+  }
+  return { time: inTime, shiftHrs: 0 };
+}
+
+function toDecimalHours(val) {
+  if (val === undefined || val === null || val === "N/A" || val === "") return 0;
+  if (typeof val === 'number') return val;
+  const s = String(val).trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  if (s.indexOf(":") !== -1) { const p = s.split(":"); return parseInt(p[0]) + (parseInt(p[1] || 0) / 60); }
+  return 0;
+}
+
 function renderPersonalRecords(records) {
   hideLoader();
   const container = document.getElementById('personal-records-container');
@@ -373,6 +393,13 @@ function renderPersonalRecords(records) {
       // Safe Date parsing
       const dateDisplay = record.timestamp ? new Date(record.timestamp).toLocaleDateString() : "Unknown Date";
 
+      const adj = adjustInTime(record.inTime);
+      const hasOut = record.outTime && record.outTime !== "N/A" && record.outTime !== "0:00:00";
+      const workHrs = (hasOut && adj.shiftHrs > 0)
+        ? Math.max(0, toDecimalHours(record.totalHours) + adj.shiftHrs)
+        : record.totalHours;
+      // Server hours are measured from the real punch-in; moving the in-time earlier to 10:00 ADDS the gap.
+
       htmlOutput += '<div class="list-group-item mb-2 shadow-sm border-start border-4 border-info">' +
            '<div class="d-flex justify-content-between align-items-center">' +
              '<h6 class="mb-0 fw-bold text-primary">' + dateDisplay + '</h6>' +
@@ -380,7 +407,7 @@ function renderPersonalRecords(records) {
            '</div>' +
            '<div class="row mt-2 small">' +
              '<div class="col-6 border-end">' +
-               '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(record.inTime) + '</div>' +
+               '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(adj.time) + '</div>' +
                '<div class="text-muted">' + (record.inLocation || 'No Loc') + '</div>' +
                (record.inImageUrl && record.inImageUrl !== 'N/A' ? '<a href="' + record.inImageUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
              '</div>' +
@@ -391,7 +418,7 @@ function renderPersonalRecords(records) {
              '</div>' +
            '</div>' +
            '<div class="mt-2 pt-2 border-top d-flex justify-content-between small">' +
-             '<span><b>Work:</b> ' + formatTime(record.totalHours) + '</span>' +
+             '<span><b>Work:</b> ' + formatTime(workHrs) + '</span>' +
              '<span><b>OT:</b> ' + formatTime(record.overtimeHours) + '</span>' +
            '</div>' +
          '</div>';
