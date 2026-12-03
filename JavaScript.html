@@ -67,7 +67,23 @@ function sizePersonalPane() {
   });
 }
 window.addEventListener('resize', sizePersonalPane);
-document.addEventListener('shown.bs.tab', function() { sizePersonalPane(); });
+document.addEventListener('shown.bs.tab', function() { sizePersonalPane(); closeNavMenu(); });
+
+// --- mobile hamburger menu ---
+function toggleNavMenu(e) {
+  if (e) e.stopPropagation();
+  const open = document.getElementById('nav-tab').classList.toggle('open');
+  document.getElementById('nav-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+function closeNavMenu() {
+  const t = document.getElementById('nav-tab');
+  if (t) t.classList.remove('open');
+  const b = document.getElementById('nav-toggle');
+  if (b) b.setAttribute('aria-expanded', 'false');
+}
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('#nav-tab') && !e.target.closest('#nav-toggle')) closeNavMenu();
+});
 
 document.addEventListener("DOMContentLoaded", function() {
   const loggedInUser = sessionStorage.getItem("attendanceUser");
@@ -697,16 +713,22 @@ function ensureGrids() {
     rowHtml: pendingRowHtml
   });
   createGrid({
-    id: 'onleave', toolbarEl: 'onleave-toolbar', pagerEl: 'onleave-pager', bodyEl: 'leave-records-table', tableEl: 'onleave-table',
+    id: 'onleave', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">From date</label><input type="date" id="leave-start-date" class="form-control"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">To date</label><input type="date" id="leave-end-date" class="form-control"></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadEmployeesOnLeave()"><i class="bi bi-funnel"></i> Filter</button></div>',
+    toolbarEl: 'onleave-toolbar', pagerEl: 'onleave-pager', bodyEl: 'leave-records-table', tableEl: 'onleave-table',
     colspan: 4, emptyText: 'No employees on leave.',
     selects: [{ label: 'Leave status', value: function(r) { return r.leaveStatus; } }],
     sorts: [
       { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
       { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' },
       { label: 'Employee ID: A → Z', key: 'employeeId', dir: 'asc' },
-      { label: 'Employee ID: Z → A', key: 'employeeId', dir: 'desc' }
+      { label: 'Employee ID: Z → A', key: 'employeeId', dir: 'desc' },
+      { label: 'Date: Newest first', key: 'ymd', dir: 'desc' },
+      { label: 'Date: Oldest first', key: 'ymd', dir: 'asc' }
     ],
-    columns: [{ key: 'employeeId' }, { key: 'employeeName' }, { key: 'leaveStatus' }, { key: 'date' }],
+    columns: [{ key: 'employeeId' }, { key: 'employeeName' }, { key: 'leaveStatus' }, { key: 'ymd' }],
     searchText: function(r) { return [r.employeeId, r.employeeName, r.leaveStatus, r.date].join(' '); },
     rowHtml: function(r) {
       return '<tr><td>' + esc(r.employeeId) + '</td><td>' + esc(r.employeeName) + '</td><td>' + esc(r.leaveStatus) + '</td><td>' + esc(r.date) + '</td></tr>';
@@ -1042,13 +1064,15 @@ function submitOvertime() {
 
 function loadEmployeesOnLeave() {
   ensureGrids();
+  const sd = document.getElementById('leave-start-date'), ed = document.getElementById('leave-end-date');
+  if (!sd.value && !ed.value) { sd.value = ed.value = ymd(new Date()); } // default: today
+  if (sd.value && !ed.value) ed.value = sd.value;
+  if (!sd.value && ed.value) sd.value = ed.value;
   showLoader("Loading leave records...");
-  const targetDate = document.getElementById('leave-filter-date').value;
   google.script.run.withSuccessHandler(renderLeaveRecords).withFailureHandler(function(error) {
     hideLoader();
-    console.error("loadEmployeesOnLeave error: " + error.message);
-    document.getElementById('leave-records-table').innerHTML = '<tr><td colspan="4" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
-  }).getEmployeesOnLeave(targetDate);
+    alert("Could not load leave records: " + error.message);
+  }).getEmployeesOnLeave(sd.value, ed.value);
 }
 
 function renderLeaveRecords(records) {
@@ -1075,10 +1099,27 @@ function loadEmployeeList() {
 }
 
 function loadSalaryTab() {
+  // default range: 1st of the current month -> today (only when still empty)
+  const sd = document.getElementById('salary-start-date'), ed = document.getElementById('salary-end-date');
+  if (!sd.value && !ed.value) {
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1));
+    ed.value = ymd(n);
+  }
   loadEmployeeList();
 }
 
 // Only one salary view at a time: a single employee card OR the all-employees table
+function toggleSalaryFilters() {
+  const pane = document.getElementById('nav-salary');
+  const hidden = pane.classList.toggle('filters-hidden');
+  const btn = document.getElementById('salary-main-toggle');
+  btn.setAttribute('aria-expanded', hidden ? 'false' : 'true');
+  btn.querySelector('span').textContent = hidden ? 'Show filters' : 'Hide filters';
+  btn.querySelector('i').className = hidden ? 'bi bi-funnel-fill' : 'bi bi-funnel';
+  sizePersonalPane();
+}
+
 function showSalaryView(mode) {
   document.getElementById('salary-details-container').classList.toggle('d-none', mode !== 'single');
   document.getElementById('all-salary-details-container').classList.toggle('d-none', mode !== 'all');

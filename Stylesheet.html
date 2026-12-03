@@ -137,4 +137,29 @@
   .sal-tile .k { font-size: .68rem; text-transform: uppercase; letter-spacing: .4px; color: #64748b; }
   .sal-tile .v { font-size: 1.05rem; font-weight: 700; color: #0f172a; }
   .sal-tile.money { border-left-color: #22c55e; } .sal-tile.warn { border-left-color: #f59e0b; } .sal-tile.pay { border-left-color: #8b5cf6; background: rgba(139,92,246,.10); }
+
+  /* ---- Mobile hamburger menu ---- */
+  .nav-toggle { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.3); color: #fff; border-radius: 10px;
+    width: 38px; height: 34px; font-size: 1.4rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .nav-toggle:active { transform: scale(.94); }
+  #nav-current { font-size: .8rem; opacity: .85; }
+  @media (max-width: 767.98px) {
+    #main-nav { position: relative; }
+    #nav-tab { display: none !important; position: absolute; top: 4px; left: 0; right: 0; z-index: 1050; flex-direction: column; flex-wrap: nowrap;
+      background: rgba(255,255,255,.92); backdrop-filter: blur(16px); border: 1px solid var(--glass-brd) !important; border-radius: 14px;
+      padding: .4rem; box-shadow: 0 16px 36px rgba(15,23,42,.28); animation: paneIn .18s ease both; }
+    #nav-tab.open { display: flex !important; }
+    #nav-tab .nav-link { width: 100%; text-align: left; padding: .6rem .9rem; font-size: .95rem; }
+    .app-header { padding: .4rem .6rem; }
+    .greeting-pill { display: none; }
+    #main-app-view main { padding: 0 .4rem; }
+  }
+
+  /* Salary tab: one toggle hides the controls bar and the table's search bar */
+  #nav-salary > h4 { display: none; }
+  #nav-salary.filters-hidden .salary-controls, #nav-salary.filters-hidden #salary-filters,
+  #nav-salary.filters-hidden #salary-toolbar .filter-head { display: none !important; }
+  #salary-toolbar .filter-head { display: none; }
+  #nav-salary .salary-head { flex: 0 0 auto; }
+  #nav-salary .salary-head .btn { border-radius: 999px; font-size: .78rem; padding: .15rem .7rem; background: var(--glass); backdrop-filter: blur(8px); }
 </style>

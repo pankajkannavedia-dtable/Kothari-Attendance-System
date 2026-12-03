@@ -348,35 +348,45 @@ function punchInOut(data) {
   }
 }
 
-function getEmployeesOnLeave(targetDate) {
+function getEmployeesOnLeave(startDate, endDate) {
   try {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("AttendanceLog");
     const data = sheet.getDataRange().getValues();
-    const filterDate = targetDate ? new Date(targetDate) : new Date();
-    const filterDateStr = filterDate.toDateString();
-    
+    const toLocal = function (s, fallback) { // "yyyy-MM-dd" -> local midnight
+      const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (m) return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+      const f = fallback || new Date();
+      return new Date(f.getFullYear(), f.getMonth(), f.getDate());
+    };
+    const from = toLocal(startDate);
+    const to = endDate ? toLocal(endDate) : toLocal(startDate);
+    const fromT = Math.min(from.getTime(), to.getTime());
+    const toT = Math.max(from.getTime(), to.getTime());
+
     const leaveIdx = otCol(data[0], "LeaveApproved");
     const leaveRecords = [];
-    
+    const p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+
     for (let i = 1; i < data.length; i++) {
-      const recordDate = new Date(data[i][0]);
-      if (recordDate.toDateString() === filterDateStr) {
-        const leaveStatus = leaveIdx >= 0 ? data[i][leaveIdx] : ''; // LeaveApproved
-        if (leaveStatus && leaveStatus !== "N/A" && leaveStatus !== "" && String(leaveStatus).toLowerCase().includes("approved")) {
-          leaveRecords.push({
-            employeeId: data[i][1],
-            employeeName: data[i][2],
-            leaveStatus: leaveStatus,
-            date: recordDate.toLocaleDateString()
-          });
-        }
+      const rd = new Date(data[i][0]);
+      if (isNaN(rd.getTime())) continue;
+      const dayT = new Date(rd.getFullYear(), rd.getMonth(), rd.getDate()).getTime();
+      if (dayT < fromT || dayT > toT) continue;
+      const leaveStatus = leaveIdx >= 0 ? data[i][leaveIdx] : '';
+      if (leaveStatus && leaveStatus !== "N/A" && String(leaveStatus).toLowerCase().includes("approved")) {
+        leaveRecords.push({
+          employeeId: data[i][1],
+          employeeName: data[i][2],
+          leaveStatus: leaveStatus,
+          date: (rd.getMonth() + 1) + '/' + rd.getDate() + '/' + rd.getFullYear(),
+          ymd: rd.getFullYear() + '-' + p2(rd.getMonth() + 1) + '-' + p2(rd.getDate())
+        });
       }
     }
-    
     return leaveRecords;
   } catch (e) {
     Logger.log(`getEmployeesOnLeave error: ${e.message}`);
-    return [];
+    throw new Error("getEmployeesOnLeave failed: " + e.message);
   }
 }
 

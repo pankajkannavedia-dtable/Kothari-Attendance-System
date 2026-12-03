@@ -33,17 +33,18 @@
 <body>
   <header class="app-header">
     <div class="d-flex align-items-center gap-3 flex-wrap">
+      <button type="button" id="nav-toggle" class="nav-toggle d-md-none" aria-label="Menu" aria-expanded="false" onclick="toggleNavMenu(event)"><i class="bi bi-list"></i></button>
       <h5 class="mb-0"><i class="bi bi-calendar-check-fill text-info"></i> Attendance Portal</h5>
       <small id="user-greeting" class="greeting-pill"></small>
     </div>
     <div>
-      <button class="btn btn-outline-light me-2" id="leave-overtime-btn" onclick="openLeaveOvertimeModal()"><i class="bi bi-clock-fill"></i> Overtime</button>
-      <button class="btn btn-outline-light" onclick="handleLogout()"><i class="bi bi-box-arrow-right"></i> Logout</button>
+      <button class="btn btn-outline-light me-2" id="leave-overtime-btn" onclick="openLeaveOvertimeModal()"><i class="bi bi-clock-fill"></i><span class="d-none d-sm-inline"> Overtime</span></button>
+      <button class="btn btn-outline-light" onclick="handleLogout()"><i class="bi bi-box-arrow-right"></i><span class="d-none d-sm-inline"> Logout</span></button>
     </div>
   </header>
 
   <main class="container-fluid">
-    <nav>
+    <nav id="main-nav">
       <div class="nav nav-tabs" id="nav-tab" role="tablist">
         <button class="nav-link active" id="nav-punch-tab" data-bs-toggle="tab" data-bs-target="#nav-punch" type="button" role="tab" aria-controls="nav-punch" aria-selected="true"><i class="bi bi-camera-video-fill text-primary"></i> Punch In/Out</button>
         <button class="nav-link" id="nav-leave-app-tab" data-bs-toggle="tab" data-bs-target="#nav-leave-app" type="button" role="tab" aria-controls="nav-leave-app" aria-selected="false"><i class="bi bi-calendar-plus text-info"></i> Leave Application</button>
@@ -189,11 +190,7 @@
       </div>
 
       <div class="tab-pane fade p-3 fit-pane" id="nav-leave" role="tabpanel" aria-labelledby="nav-leave-tab">
-        <h4 class="mb-3">Employees on Leave Today</h4>
-        <div class="mb-3 d-flex gap-2" style="flex:0 0 auto">
-          <input type="date" id="leave-filter-date" class="form-control" placeholder="Select Date" aria-label="Select Date">
-          <button class="btn btn-primary" onclick="loadEmployeesOnLeave()">Filter by Date</button>
-        </div>
+        <h4 class="mb-3">Employees on Leave</h4>
         <div id="onleave-toolbar"></div>
         <div class="table-responsive">
           <table class="table table-striped table-hover" id="onleave-table">
@@ -212,6 +209,10 @@
       </div>
       <div class="tab-pane fade p-3 fit-pane" id="nav-salary" role="tabpanel" aria-labelledby="nav-salary-tab">
         <h4 class="mb-3">Salary Details</h4>
+        <div class="filter-head salary-head">
+          <div class="grid-title">Salary Details</div>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="salary-main-toggle" aria-expanded="true" onclick="toggleSalaryFilters()"><i class="bi bi-funnel"></i> <span>Hide filters</span></button>
+        </div>
         <div class="mb-3 d-flex gap-2 salary-controls">
           <input type="date" id="salary-start-date" class="form-control" placeholder="Start Date" required aria-label="Start Date">
           <input type="date" id="salary-end-date" class="form-control" placeholder="End Date" required aria-label="End Date">
