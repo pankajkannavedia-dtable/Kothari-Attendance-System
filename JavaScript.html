@@ -1,0 +1,883 @@
+<script>
+// --- STATE MANAGEMENT ---
+const AppState = { user: null, currentAction: null, currentLocation: null, capturedImage: null };
+
+// --- TIME FORMATTING ---
+// --- SAFE TIME FORMATTING ---
+// --- CRASH-PROOF TIME FORMATTING ---
+function formatTime(val) {
+  if (val === undefined || val === null || val === "N/A" || val === "") return "0h 0m";
+  
+  // Decimal hours, either a number or numeric text from the sheet (e.g. 8.4 or "8.4")
+  if (typeof val === 'number' || (typeof val === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(val))) {
+    const n = Number(val);
+    let hrs = Math.floor(n);
+    let mins = Math.round((n - hrs) * 60);
+    if (mins === 60) { hrs += 1; mins = 0; }
+    return hrs + "h " + mins + "m";
+  }
+
+  // If it's a string like "08:30"
+  try {
+    const str = String(val);
+    if (str.includes(":")) {
+      const parts = str.split(":");
+      return parseInt(parts[0]) + "h " + (parts[1] ? parseInt(parts[1]) : 0) + "m";
+    }
+    return str; 
+  } catch (e) {
+    return "0h 0m";
+  }
+}
+
+function formatTimeWithAMPM(timeStr) {
+  if (!timeStr || timeStr === "N/A" || timeStr === "0:00:00" || timeStr === "") return "N/A";
+  try {
+    const str = String(timeStr);
+    if (!str.includes(":")) return str;
+    
+    const parts = str.split(":");
+    const date = new Date();
+    date.setHours(parseInt(parts[0]), parseInt(parts[1]), parseInt(parts[2] || 0));
+    return date.toLocaleString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+  } catch (e) {
+    return String(timeStr);
+  }
+}
+
+// --- CURRENCY FORMATTING ---
+function formatCurrency(amount) {
+  if (!amount || amount === "₹0" || amount === 0) return "₹0";
+  try {
+    const cleanAmount = typeof amount === 'string' ? parseFloat(amount.replace(/[^0-9.]/g, '')) : amount;
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(cleanAmount);
+  } catch (e) {
+    console.error("formatCurrency error: " + e.message + ", input: " + amount);
+    return amount.toString();
+  }
+}
+
+// --- INITIALIZATION ---
+document.addEventListener("DOMContentLoaded", function() {
+  const loggedInUser = sessionStorage.getItem("attendanceUser");
+  if (loggedInUser) {
+    AppState.user = JSON.parse(loggedInUser);
+    showMainApp();
+  }
+});
+
+function showLoader(text) {
+  const loader = document.getElementById('loader');
+  const loaderText = document.getElementById('loader-text');
+  if (loaderText) loaderText.innerText = text || 'Loading...';
+  if (loader) loader.classList.remove('d-none');
+}
+
+function hideLoader() {
+  const loader = document.getElementById('loader');
+  if (loader) loader.classList.add('d-none');
+}
+
+// --- AUTHENTICATION FLOW ---
+function handleLogin() {
+  const employeeId = document.getElementById("employeeId").value.trim();
+  const password = document.getElementById("password").value;
+  if (!employeeId || !password) { 
+    showLoginError("Please enter both ID and Password."); 
+    return; 
+  }
+  showLoader("Logging in...");
+  google.script.run.withSuccessHandler(onLoginSuccess).withFailureHandler(onLoginFailure).login(employeeId, password);
+}
+
+function onLoginSuccess(user) {
+  hideLoader();
+  if (user.status === "success") {
+    AppState.user = user;
+    sessionStorage.setItem("attendanceUser", JSON.stringify(user));
+    showMainApp();
+  } else { 
+    showLoginError(user.message); 
+  }
+}
+
+function onLoginFailure(error) { 
+  hideLoader(); 
+  showLoginError(error.message); 
+}
+
+function handleLogout() {
+  AppState.user = null;
+  sessionStorage.removeItem("attendanceUser");
+  // Assuming you have distinct views for login and the main app
+  document.getElementById("main-app-view").classList.add("d-none");
+  document.getElementById("login-view").classList.remove("d-none");
+}
+
+function showLoginError(message) { 
+  const errorDiv = document.getElementById("login-error"); 
+  if(errorDiv) {
+    errorDiv.innerText = message; 
+    errorDiv.classList.remove("d-none"); 
+  } else {
+    alert(message);
+  }
+}
+
+// CORRECTED VERSION
+function showMainApp() {
+  document.getElementById("login-view").classList.add("d-none");
+  document.getElementById("main-app-view").classList.remove("d-none");
+  document.getElementById("user-greeting").innerText = "Welcome, " + AppState.user.name;
+  
+  if (AppState.user.role === "Admin") {
+    document.getElementById("nav-admin-tab").classList.remove("d-none");
+    document.getElementById("nav-salary-tab").classList.remove("d-none");
+    document.getElementById("nav-leave-tab").classList.remove("d-none");
+    document.getElementById("nav-leave-approval-tab").classList.remove("d-none");
+  } 
+  
+  // FIX: Call this function for ALL users, not just Admins.
+  // The function itself knows how to handle both roles.
+  populateEmployeeFilter(); 
+  
+  updatePunchButtonState();
+}
+
+function populateEmployeeFilter() {
+  google.script.run.withSuccessHandler(function(employees) {
+    const adminEmployeeFilter = document.getElementById('admin-employee-filter');
+    const overtimeEmployeeSelect = document.getElementById('overtime-employee');
+    const salaryEmployeeFilter = document.getElementById('salary-employee');
+    
+    adminEmployeeFilter.innerHTML = '<option value="">All Employees</option>';
+    overtimeEmployeeSelect.innerHTML = '<option value="">Select Employee</option>';
+    salaryEmployeeFilter.innerHTML = '<option value="">Select Employee</option>';
+    
+    employees.forEach(function(emp) {
+      const option = '<option value="' + emp.employeeId + '">' + emp.name + ' (' + emp.employeeId + ')</option>';
+      adminEmployeeFilter.innerHTML += option;
+      overtimeEmployeeSelect.innerHTML += option;
+      salaryEmployeeFilter.innerHTML += option;
+    });
+
+    if (AppState.user.role !== "Admin") {
+      overtimeEmployeeSelect.classList.add('d-none');
+      document.getElementById('overtime-employee-text').innerText = AppState.user.name + ' (' + AppState.user.employeeId + ')';
+      document.getElementById('overtime-employee-id').value = AppState.user.employeeId;
+      document.getElementById('overtime-approved-container').classList.add('d-none');
+      salaryEmployeeFilter.value = AppState.user.employeeId;
+      salaryEmployeeFilter.disabled = true;
+    } else {
+      overtimeEmployeeSelect.classList.remove('d-none');
+      document.getElementById('overtime-employee-text').innerText = '';
+      document.getElementById('overtime-employee-id').value = '';
+      document.getElementById('overtime-approved-container').classList.remove('d-none');
+    }
+  }).withFailureHandler(function(error) {
+    console.error("populateEmployeeFilter error: " + error.message);
+  }).getEmployeeList();
+}
+
+// --- PUNCH BUTTON STATE LOGIC ---
+function updatePunchButtonState() {
+  showLoader("Checking your status...");
+
+  const inBtn = document.getElementById('punch-in-btn');
+  const outBtn = document.getElementById('punch-out-btn');
+  inBtn.disabled = true;
+  outBtn.disabled = true;
+
+  google.script.run.withSuccessHandler(function(lastAction) {
+    hideLoader();
+    const punchInBtn = document.getElementById('punch-in-btn');
+    const punchOutBtn = document.getElementById('punch-out-btn');
+    
+    if (lastAction === "In") {
+      punchInBtn.disabled = true;
+      punchOutBtn.disabled = false;
+    } else if (lastAction === "Completed") {
+      punchInBtn.disabled = true;
+      punchOutBtn.disabled = true;
+    } else {
+      punchInBtn.disabled = false;
+      punchOutBtn.disabled = true;
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    document.getElementById('punch-in-btn').disabled = true;
+    document.getElementById('punch-out-btn').disabled = true;
+    console.error("updatePunchButtonState error: " + error.message);
+  }).getTodaysLastAction(AppState.user.employeeId);
+}
+
+// --- PUNCH IN/OUT FLOW ---
+function initiatePunch(action) {
+  AppState.currentAction = action;
+  showLoader("Getting your location...");
+  if (!navigator.geolocation) { 
+    alert("Geolocation is not supported."); 
+    hideLoader(); 
+    return; 
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    function(position) {
+      AppState.currentLocation = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+      verifyGeofenceAndProceed();
+    },
+    function() { 
+      alert("Unable to retrieve your location."); 
+      hideLoader(); 
+    },
+    { enableHighAccuracy: true }
+  );
+}
+
+function verifyGeofenceAndProceed() {
+  showLoader("Verifying your location...");
+  google.script.run.withSuccessHandler(function(geoStatus) {
+    hideLoader();
+    if (geoStatus && geoStatus.status === 'In Range') {
+      openCameraModal();
+    } else {
+      showGeofenceAlert("You are out of range. Punching is disabled.<br><small>(" + (geoStatus ? geoStatus.status : 'Unknown error') + ")</small>");
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("verifyGeofenceAndProceed error: " + error.message);
+    showGeofenceAlert("Geofence verification failed: " + error.message);
+  }).checkGeofence(AppState.user.employeeId, AppState.currentLocation.latitude, AppState.currentLocation.longitude);
+}
+
+function showGeofenceAlert(message) {
+  document.getElementById('geo-alert-message').innerHTML = message;
+  const alertModal = new bootstrap.Modal(document.getElementById('geo-alert-modal'));
+  alertModal.show();
+}
+
+// --- CAMERA FLOW ---
+function openCameraModal() {
+  const cameraModal = new bootstrap.Modal(document.getElementById('cameraModal'));
+  resetCameraModal();
+  cameraModal.show();
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
+    .then(function(stream) {
+      const video = document.getElementById('video');
+      video.srcObject = stream;
+      video.play();
+    }).catch(function(err) {
+      console.error("openCameraModal error: " + err.message);
+      alert("Could not access the camera.");
+    });
+}
+
+function capturePhoto() {
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('canvas');
+  const context = canvas.getContext('2d');
+  canvas.width = video.videoWidth; 
+  canvas.height = video.videoHeight;
+  context.drawImage(video, 0, 0, video.videoWidth, video.videoHeight);
+  AppState.capturedImage = canvas.toDataURL('image/jpeg');
+  document.getElementById('photo-preview').src = AppState.capturedImage;
+  document.getElementById('camera-view').classList.add('d-none');
+  document.getElementById('image-preview-view').classList.remove('d-none');
+  document.getElementById('capture-btn').classList.add('d-none');
+  document.getElementById('remove-btn').classList.remove('d-none');
+  document.getElementById('submit-punch-btn').classList.remove('d-none');
+  stopCamera();
+}
+
+function retakePhoto() { 
+  resetCameraModal(); 
+  openCameraModal(); 
+}
+
+function submitPunch() {
+  if (!AppState.capturedImage) { 
+    alert("Please capture an image."); 
+    return; 
+  }
+  const modal = bootstrap.Modal.getInstance(document.getElementById('cameraModal'));
+  modal.hide();
+  
+  // FIX: Shift focus after hide to avoid aria-hidden warning
+  setTimeout(() => {
+    document.getElementById('punch-in-btn').focus();
+  }, 300);
+  
+  showLoader("Submitting attendance...");
+  const data = { 
+    employeeId: AppState.user.employeeId, 
+    name: AppState.user.name, 
+    action: AppState.currentAction, 
+    latitude: AppState.currentLocation.latitude, 
+    longitude: AppState.currentLocation.longitude, 
+    imageBase64: AppState.capturedImage 
+  };
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    updatePunchButtonState();  // Refresh button state immediately
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("submitPunch error: " + error.message);
+    alert("Submission failed: " + error.message);
+  }).punchInOut(data);
+}
+function stopCamera() { 
+  const video = document.getElementById('video'); 
+  if (video.srcObject) {
+    video.srcObject.getTracks().forEach(function(track) { track.stop(); });
+  }
+}
+
+function resetCameraModal() { 
+  document.getElementById('camera-view').classList.remove('d-none'); 
+  document.getElementById('image-preview-view').classList.add('d-none'); 
+  document.getElementById('capture-btn').classList.remove('d-none'); 
+  document.getElementById('remove-btn').classList.add('d-none'); 
+  document.getElementById('submit-punch-btn').classList.add('d-none'); 
+  AppState.capturedImage = null; 
+}
+
+// --- RECORDS VIEW ---
+function loadPersonalRecords() {
+  showLoader("Loading your records...");
+  google.script.run.withSuccessHandler(renderPersonalRecords).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadPersonalRecords error: " + error.message);
+    document.getElementById('personal-records-container').innerHTML = '<div class="list-group-item text-center text-danger">Error loading records: ' + error.message + '</div>';
+  }).getPersonalRecords(AppState.user.employeeId);
+}
+
+function renderPersonalRecords(records) {
+  hideLoader();
+  const container = document.getElementById('personal-records-container');
+  
+  if (!records || records.length === 0) {
+    container.innerHTML = '<div class="list-group-item text-center">No records found.</div>';
+    return;
+  }
+
+  let htmlOutput = '';
+
+  records.forEach(function(record, index) {
+    try {
+      // Logic for badge colors
+      const status = record.dayStatus || 'Present';
+      const badgeClass = status === 'Full Day' ? 'success' : status === 'Half Day' ? 'warning' : 'secondary';
+      
+      // Safe Date parsing
+      const dateDisplay = record.timestamp ? new Date(record.timestamp).toLocaleDateString() : "Unknown Date";
+
+      htmlOutput += '<div class="list-group-item mb-2 shadow-sm border-start border-4 border-info">' +
+           '<div class="d-flex justify-content-between align-items-center">' +
+             '<h6 class="mb-0 fw-bold text-primary">' + dateDisplay + '</h6>' +
+             '<span class="badge bg-' + badgeClass + '">' + status + '</span>' +
+           '</div>' +
+           '<div class="row mt-2 small">' +
+             '<div class="col-6 border-end">' +
+               '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(record.inTime) + '</div>' +
+               '<div class="text-muted">' + (record.inLocation || 'No Loc') + '</div>' +
+               (record.inImageUrl && record.inImageUrl !== 'N/A' ? '<a href="' + record.inImageUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
+             '</div>' +
+             '<div class="col-6">' +
+               '<div><i class="bi bi-box-arrow-left text-danger"></i> <b>Out:</b> ' + formatTimeWithAMPM(record.outTime) + '</div>' +
+               '<div class="text-muted">' + (record.outLocation || 'No Loc') + '</div>' +
+               (record.outImageUrl && record.outImageUrl !== 'N/A' ? '<a href="' + record.outImageUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
+             '</div>' +
+           '</div>' +
+           '<div class="mt-2 pt-2 border-top d-flex justify-content-between small">' +
+             '<span><b>Work:</b> ' + formatTime(record.totalHours) + '</span>' +
+             '<span><b>OT:</b> ' + formatTime(record.overtimeHours) + '</span>' +
+           '</div>' +
+         '</div>';
+    } catch (err) {
+      console.error("Error rendering row " + index + ": ", err);
+      // Row is skipped to prevent app crash
+    }
+  });
+
+  container.innerHTML = htmlOutput;
+}
+
+// --- ADMIN RECORDS ---
+function loadAdminRecords() {
+  showLoader("Loading employee records...");
+  const filters = {
+    employeeId: document.getElementById('admin-search').value,
+    startDate: document.getElementById('admin-start-date').value,
+    endDate: document.getElementById('admin-end-date').value,
+    employeeFilter: document.getElementById('admin-employee-filter').value
+  };
+  google.script.run.withSuccessHandler(renderAdminRecords).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadAdminRecords error: " + error.message);
+    document.getElementById('admin-records-table').innerHTML = '<tr><td colspan="20" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
+  }).getAllEmployeeRecords(filters);
+}
+
+function renderAdminRecords(records) {
+  hideLoader();
+  const tableBody = document.getElementById('admin-records-table');
+  if (!records || records.length === 0) {
+    tableBody.innerHTML = '<tr><td colspan="20" class="text-center">No records found.</td></tr>';
+    return;
+  }
+  tableBody.innerHTML = records.map(function(record) {
+    return '<tr>' +
+           '<td>' + record.timestamp + '</td>' +
+           '<td>' + record.employeeId + '</td>' +
+           '<td>' + record.name + '</td>' +
+           '<td>' + formatTimeWithAMPM(record.inTime) + '</td>' +
+           '<td>' + formatTimeWithAMPM(record.outTime) + '</td>' +
+           '<td>' + record.inLatitude + '</td>' +
+           '<td>' + record.inLongitude + '</td>' +
+           '<td>' + record.outLatitude + '</td>' +
+           '<td>' + record.outLongitude + '</td>' +
+           '<td>' + (record.inImageUrl !== 'N/A' ? '<a href="' + record.inImageUrl + '" target="_blank">View</a>' : 'N/A') + '</td>' +
+           '<td>' + (record.outImageUrl !== 'N/A' ? '<a href="' + record.outImageUrl + '" target="_blank">View</a>' : 'N/A') + '</td>' +
+           '<td>' + record.inLocation + '</td>' +
+           '<td>' + record.outLocation + '</td>' +
+           '<td>' + record.inGeofenceStatus + '</td>' +
+           '<td>' + record.outGeofenceStatus + '</td>' +
+           '<td>' + record.dayStatus + '</td>' +
+           '<td>' + record.overtimePermit + '</td>' +
+           '<td>' + record.leaveApproved + '</td>' +
+           '<td>' + formatTime(record.totalHours) + '</td>' +
+           '<td>' + formatTime(record.overtimeHours) + '</td>' +
+         '</tr>';
+  }).join('');
+}
+
+// --- OVERTIME ---
+function openLeaveOvertimeModal() {
+  const modal = new bootstrap.Modal(document.getElementById('leaveOvertimeModal'));
+  const isAdmin = (AppState.user.role === "Admin");
+
+  // OT is auto-calculated from punches now — employees don't type times.
+  document.getElementById('overtime-date').value = '';
+  document.getElementById('overtime-from-time').value = '';
+  document.getElementById('overtime-to-time').value = '';
+  resetOvertimeApprovals();
+
+  // Hide the time inputs for employees; show them read-only for admin (as a preview)
+  const timeRow = document.getElementById('overtime-from-time').parentElement;
+  timeRow.classList.toggle('d-none', !isAdmin);
+  document.getElementById('overtime-from-time').readOnly = true;
+  document.getElementById('overtime-to-time').readOnly = true;
+
+  if (isAdmin) {
+    document.getElementById('overtime-employee').value = '';
+  }
+  modal.show();
+}
+// Admin must preview (fetch) a record before updating it.
+var overtimePreviewLoaded = false;
+
+function showOvertimeSummary(html, type) {
+  const box = document.getElementById('overtime-summary');
+  if (!box) return;
+  box.className = 'alert alert-' + (type || 'info') + ' small py-2';
+  box.innerHTML = html;
+}
+
+function resetOvertimeApprovals() {
+  overtimePreviewLoaded = false;
+  const box = document.getElementById('overtime-summary');
+  if (box) { box.className = 'alert alert-info small py-2 d-none'; box.innerHTML = ''; }
+  ['morning', 'evening'].forEach(function(part) {
+    const cb = document.getElementById('overtime-' + part + '-approved');
+    cb.checked = false;
+    cb.disabled = false;
+    document.getElementById('overtime-' + part + '-info').innerText = '';
+  });
+}
+
+function fetchOvertimeDetailsForAdmin() {
+  if (AppState.user.role !== "Admin") return;
+
+  const employeeId = document.getElementById('overtime-employee').value;
+  const otDate = document.getElementById('overtime-date').value;
+  const fromTimeInput = document.getElementById('overtime-from-time');
+  const toTimeInput = document.getElementById('overtime-to-time');
+
+  fromTimeInput.value = '';
+  toTimeInput.value = '';
+  resetOvertimeApprovals();
+  fromTimeInput.readOnly = true;
+  toTimeInput.readOnly = true;
+
+  if (!employeeId || !otDate) return;
+
+  showLoader("Fetching overtime data...");
+  google.script.run
+    .withSuccessHandler(function(response) {
+      hideLoader();
+      if (response && response.status === 'success') {
+        // Show the actual punch times for context
+        // <input type="time"> needs "HH:mm" (zero-padded), the sheet gives "9:45"
+        const pad = function(t) { return /^\d:\d\d/.test(t || '') ? '0' + t : (t || ''); };
+        fromTimeInput.value = pad(response.inTime).substring(0, 5);
+        toTimeInput.value = pad(response.outTime).substring(0, 5);
+        overtimePreviewLoaded = true;
+
+        // Per-part checkboxes; disabled when that window has no OT
+        [['morning', response.morningStatus, response.earlyMins, response.morningOT],
+         ['evening', response.eveningStatus, response.lateMins, response.eveningOT]].forEach(function(p) {
+          const cb = document.getElementById('overtime-' + p[0] + '-approved');
+          cb.checked = (p[1] === 'Approved');
+          cb.disabled = (p[2] <= 0);
+          document.getElementById('overtime-' + p[0] + '-info').innerText =
+            p[2] > 0 ? '(' + p[3] + ' - ' + p[1] + ')' : '(no OT)';
+        });
+
+        showOvertimeSummary(
+          '<div><b>Punch In:</b> ' + (response.inTime || 'N/A') +
+          ' &nbsp;|&nbsp; <b>Punch Out:</b> ' + (response.outTime || 'N/A') + '</div>' +
+          '<div><b>Morning OT:</b> ' + response.morningOT + ' (' + response.earlyMins + ' min) - ' + response.morningStatus + '</div>' +
+          '<div><b>Evening OT:</b> ' + response.eveningOT + ' (' + response.lateMins + ' min) - ' + response.eveningStatus + '</div>' +
+          '<div><b>Currently saved (paid) OT:</b> ' + response.storedOT + '</div>' +
+          '<div class="mt-1 text-muted">Tick the part(s) to approve and submit. Only approved parts are paid.</div>',
+          'info');
+      } else if (response && response.status === 'not_found') {
+        showOvertimeSummary('No attendance record found for this employee on this date.', 'warning');
+      } else {
+        showOvertimeSummary('An error occurred while fetching overtime data.', 'danger');
+      }
+    })
+    .withFailureHandler(function(error) {
+      hideLoader();
+      showOvertimeSummary('Error fetching overtime data: ' + error.message, 'danger');
+    })
+    .getOvertimeDetails(employeeId, otDate);
+}
+function submitOvertime() {
+  const isEmployee = AppState.user.role !== "Admin";
+  const employeeId = isEmployee ? AppState.user.employeeId : document.getElementById('overtime-employee').value;
+  const otDate = document.getElementById('overtime-date').value;
+
+  // Admin approves each part separately; employee just applies (Pending)
+  const morningApproved = !isEmployee ? document.getElementById('overtime-morning-approved').checked : false;
+  const eveningApproved = !isEmployee ? document.getElementById('overtime-evening-approved').checked : false;
+
+  if (!employeeId || !otDate) {
+    alert("Please select an employee and date.");
+    return;
+  }
+  if (!isEmployee && !overtimePreviewLoaded) {
+    alert("Please preview the record first (select employee and date) before updating.");
+    return;
+  }
+
+  showLoader("Submitting overtime...");
+  const data = {
+    employeeId: employeeId,
+    type: "Overtime",
+    byAdmin: !isEmployee,
+    morningApproved: morningApproved,
+    eveningApproved: eveningApproved,
+    otDate: otDate
+  };
+
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    if (result.status === 'success') {
+      bootstrap.Modal.getInstance(document.getElementById('leaveOvertimeModal')).hide();
+      loadPersonalRecords();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Submission failed: " + error.message);
+  }).submitLeaveOvertime(data);
+}
+
+function loadEmployeesOnLeave() {
+  showLoader("Loading leave records...");
+  const targetDate = document.getElementById('leave-filter-date').value;
+  google.script.run.withSuccessHandler(renderLeaveRecords).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadEmployeesOnLeave error: " + error.message);
+    document.getElementById('leave-records-table').innerHTML = '<tr><td colspan="4" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
+  }).getEmployeesOnLeave(targetDate);
+}
+
+function renderLeaveRecords(records) {
+  hideLoader();
+  const tableBody = document.getElementById('leave-records-table');
+  if (!records || records.length === 0) {
+    tableBody.innerHTML = '<tr><td colspan="4" class="text-center">No employees on leave.</td></tr>';
+    return;
+  }
+  tableBody.innerHTML = records.map(function(record) {
+    return '<tr>' +
+           '<td>' + record.employeeId + '</td>' +
+           '<td>' + record.employeeName + '</td>' +
+           '<td>' + record.leaveStatus + '</td>' +
+           '<td>' + record.date + '</td>' +
+         '</tr>';
+  }).join('');
+}
+
+// --- SALARY DETAILS ---
+function loadEmployeeList() {
+  google.script.run.withSuccessHandler(function(employees) {
+    const salaryEmployeeFilter = document.getElementById('salary-employee');
+    salaryEmployeeFilter.innerHTML = '<option value="">Select Employee</option>';
+    employees.forEach(function(emp) {
+      salaryEmployeeFilter.innerHTML += '<option value="' + emp.employeeId + '">' + emp.name + ' (' + emp.employeeId + ')</option>';
+    });
+    if (AppState.user.role !== "Admin") {
+      salaryEmployeeFilter.value = AppState.user.employeeId;
+      salaryEmployeeFilter.disabled = true;
+    }
+  }).withFailureHandler(function(error) {
+    console.error("loadEmployeeList error: " + error.message);
+  }).getEmployeeList();
+}
+
+function loadSalaryTab() {
+  loadEmployeeList();
+}
+
+function loadSalaryDetails() {
+  const employeeId = document.getElementById('salary-employee').value || AppState.user.employeeId;
+  const startDate = document.getElementById('salary-start-date').value;
+  const endDate = document.getElementById('salary-end-date').value;
+  if (!employeeId || !startDate || !endDate) {
+    alert("Please select an employee and date range.");
+    return;
+  }
+  showLoader("Loading salary details...");
+  google.script.run.withSuccessHandler(renderSalaryDetails).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadSalaryDetails error: " + error.message);
+    document.getElementById('salary-details-container').innerHTML = '<div class="text-center text-danger">Error: ' + error.message + '</div>';
+  }).getSalaryDetails(employeeId, startDate, endDate);
+}
+
+function renderSalaryDetails(response) {
+  hideLoader();
+  const container = document.getElementById('salary-details-container');
+  const data = JSON.parse(response);
+  if (data.message) {
+    container.innerHTML = '<div class="text-center">' + data.message + '</div>';
+    return;
+  }
+  container.innerHTML = '<h5>Salary Details for ' + data.employeeName + ' (' + data.startDate + ' to ' + data.endDate + ')</h5>' +
+    '<div class="row">' +
+      '<div class="col-md-6">' +
+        '<p><strong>Total No. of Days:</strong> ' + data.totalNoOfDays + '</p>' +
+        '<p><strong>No. of Sundays:</strong> ' + data.noOfSunday + '</p>' +
+        '<p><strong>Present Days:</strong> ' + data.presentDays + '</p>' +
+        '<p><strong>Absent Days:</strong> ' + data.absentDays + '</p>' +
+        '<p><strong>Holidays:</strong> ' + data.holidays + '</p>' +
+      '</div>' +
+      '<div class="col-md-6">' +
+        '<p><strong>Planned Working Hours:</strong> ' + formatTime(data.plannedWorkingHours) + '</p>' +
+        '<p><strong>Actual Working Hours:</strong> ' + formatTime(data.actualWorkingHours) + '</p>' +
+        '<p><strong>Overtime:</strong> ' + formatTime(data.overtime) + '</p>' +
+        '<p><strong>OT Amount:</strong> ' + formatCurrency(data.otAmount) + '</p>' +
+        '<p><strong>Monthly Salary:</strong> ' + formatCurrency(data.monthlySalary) + '</p>' +
+        '<p><strong>Penalty:</strong> ' + formatCurrency(data.penalty) + '</p>' +
+        '<p><strong>Advance:</strong> ' + formatCurrency(data.advance) + '</p>' +
+        '<p><strong>Payable:</strong> ' + formatCurrency(data.payable) + '</p>' +
+      '</div>' +
+    '</div>';
+}
+
+function loadAllSalaryDetails() {
+  const startDate = document.getElementById('salary-start-date').value;
+  const endDate = document.getElementById('salary-end-date').value;
+  if (!startDate || !endDate) {
+    alert("Please select a date range.");
+    return;
+  }
+  showLoader("Loading all salary details...");
+  google.script.run.withSuccessHandler(renderAllSalaryDetails).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadAllSalaryDetails error: " + error.message);
+    document.getElementById('all-salary-details-container').innerHTML = '<div class="text-center text-danger">Error: ' + error.message + '</div>';
+  }).getAllSalaryDetails(startDate, endDate);
+}
+
+function renderAllSalaryDetails(response) {
+  hideLoader();
+  const data = JSON.parse(response);
+  const container = document.getElementById('all-salary-details-container');
+  const tableBody = document.getElementById('all-salary-details-table');
+  if (data.message) {
+    container.classList.remove('d-none');
+    tableBody.innerHTML = '<tr><td colspan="14" class="text-center">' + data.message + '</td></tr>';
+    return;
+  }
+  container.classList.remove('d-none');
+  tableBody.innerHTML = data.records.map(function(record) {
+    return '<tr>' +
+           '<td>' + record.employeeName + '</td>' +
+           '<td>' + record.totalNoOfDays + '</td>' +
+           '<td>' + record.noOfSunday + '</td>' +
+           '<td>' + record.presentDays + '</td>' +
+           '<td>' + record.absentDays + '</td>' +
+           '<td>' + record.holidays + '</td>' +
+           '<td>' + formatTime(record.plannedWorkingHours) + '</td>' +
+           '<td>' + formatTime(record.actualWorkingHours) + '</td>' +
+           '<td>' + formatTime(record.overtime) + '</td>' +
+           '<td>' + formatCurrency(record.otAmount) + '</td>' +
+           '<td>' + formatCurrency(record.monthlySalary) + '</td>' +
+           '<td>' + formatCurrency(record.penalty) + '</td>' +
+           '<td>' + formatCurrency(record.advance) + '</td>' +
+           '<td>' + formatCurrency(record.payable) + '</td>' +
+         '</tr>';
+  }).join('');
+}
+
+// --- NEW LEAVE APPLICATION FUNCTIONS ---
+
+function handleLeaveDateChange() {
+  const startDate = document.getElementById('leave-app-start-date').value;
+  const endDate = document.getElementById('leave-app-end-date').value;
+  const leaveTypeContainer = document.getElementById('leave-type-container');
+  const leaveTimeContainer = document.getElementById('leave-time-container');
+  const leaveAppType = document.getElementById('leave-app-type');
+
+  if (startDate && endDate && startDate !== endDate) {
+    leaveTypeContainer.classList.add('d-none');
+    leaveTimeContainer.classList.add('d-none');
+    leaveAppType.value = "Full Day";
+  } else {
+    leaveTypeContainer.classList.remove('d-none');
+    toggleLeaveTime();
+  }
+}
+
+function toggleLeaveTime() {
+  const leaveType = document.getElementById('leave-app-type').value;
+  const timeContainer = document.getElementById('leave-time-container');
+  if (leaveType === 'Early Leave') {
+    timeContainer.classList.remove('d-none');
+  } else {
+    timeContainer.classList.add('d-none');
+  }
+}
+function submitLeaveApplication() {
+  const startDate = document.getElementById('leave-app-start-date').value;
+  const endDate = document.getElementById('leave-app-end-date').value;
+  const leaveTypeSelect = document.getElementById('leave-app-type');
+  let leaveType = leaveTypeSelect.value;
+  const leaveTime = document.getElementById('leave-app-time').value;
+  const reason = document.getElementById('leave-app-reason').value;
+
+  if (!startDate || !endDate || !reason) {
+    alert("Please select a start date, end date, and provide a reason.");
+    return;
+  }
+
+  if (new Date(endDate) < new Date(startDate)) {
+    alert("End date cannot be before the start date.");
+    return;
+  }
+  
+  const isSingleDay = (startDate === endDate);
+  if (isSingleDay) {
+    if (leaveType === 'Early Leave' && !leaveTime) {
+      alert("Please specify the departure time for early leave.");
+      return;
+    }
+  } else {
+    leaveType = "Full Day"; // Force to Full Day for multi-day
+  }
+
+  showLoader("Submitting leave application...");
+  const data = {
+    employeeId: AppState.user.employeeId,
+    employeeName: AppState.user.name,
+    startDate: startDate,
+    endDate: endDate,
+    leaveType: leaveType,
+    leaveTime: isSingleDay && leaveType === 'Early Leave' ? leaveTime : 'N/A',
+    reason: reason
+  };
+
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    if(result.status === 'success') {
+      document.getElementById('leave-app-start-date').value = '';
+      document.getElementById('leave-app-end-date').value = '';
+      document.getElementById('leave-app-reason').value = '';
+      document.getElementById('leave-app-time').value = '';
+      handleLeaveDateChange();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Submission failed: " + error.message);
+  }).submitLeaveApplication(data);
+}
+
+
+// --- NEW LEAVE APPROVAL FUNCTIONS (FOR ADMIN) ---
+
+function loadPendingLeaveRequests() {
+  if (AppState.user.role !== "Admin") return;
+  showLoader("Loading pending requests...");
+  google.script.run.withSuccessHandler(renderPendingRequests).withFailureHandler(function(error) {
+    hideLoader();
+    console.error("loadPendingLeaveRequests error: " + error.message);
+    document.getElementById('leave-approval-table').innerHTML = '<tr><td colspan="6" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
+  }).getPendingLeaveRequests();
+}
+
+function renderPendingRequests(requests) {
+  hideLoader();
+  const tableBody = document.getElementById('leave-approval-table');
+  
+  if (!requests || requests.length === 0) {
+    tableBody.innerHTML = '<tr><td colspan="6" class="text-center">No pending leave requests.</td></tr>';
+    return;
+  }
+
+  tableBody.innerHTML = requests.map(function(req) {
+    // Determine how to display the time info
+    let timeDisplay = "";
+    if (req.leaveType === "Early Leave") {
+      timeDisplay = ` at <span class="fw-bold">${req.leaveTime}</span>`;
+    }
+
+    return '<tr>' +
+           '<td>' + req.employeeName + ' <br><small class="text-muted">(' + req.employeeId + ')</small></td>' +
+           '<td>' + req.fromDate + '</td>' +
+           '<td>' + req.toDate + '</td>' +
+           '<td><span class="badge bg-info text-dark">' + req.leaveType + '</span>' + timeDisplay + '</td>' +
+           '<td>' + req.reason + '</td>' +
+           '<td>' +
+             `<div class="btn-group" role="group">` +
+               `<button class="btn btn-sm btn-success" onclick="handleApproval(${req.rowNum}, 'Approved')"><i class="bi bi-check-lg"></i></button>` +
+               `<button class="btn btn-sm btn-danger" onclick="handleApproval(${req.rowNum}, 'Rejected')"><i class="bi bi-x-lg"></i></button>` +
+             `</div>` +
+           '</td>' +
+         '</tr>';
+  }).join('');
+}
+
+function handleApproval(rowNum, status) {
+  showLoader("Updating status...");
+  google.script.run.withSuccessHandler(function(response) {
+    hideLoader();
+    const result = JSON.parse(response);
+    alert(result.message);
+    if(result.status === 'success') {
+      loadPendingLeaveRequests(); // Refresh the list
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Update failed: " + error.message);
+  }).updateLeaveStatus(rowNum, status);
+}
+</script>
