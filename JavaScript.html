@@ -134,6 +134,7 @@ function onLoginFailure(error) {
 }
 
 function handleLogout() {
+  if (AppState.user) google.script.run.logClientEvent(AppState.user.employeeId, 'Account', 'Logout', 'Logged out');
   AppState.user = null;
   sessionStorage.removeItem("attendanceUser");
   // Assuming you have distinct views for login and the main app
@@ -163,6 +164,7 @@ function showMainApp() {
     document.getElementById("nav-leave-tab").classList.remove("d-none");
     document.getElementById("nav-leave-approval-tab").classList.remove("d-none");
     document.getElementById("nav-overtime-tab").classList.remove("d-none");
+    document.getElementById("nav-activity-tab").classList.remove("d-none");
   } 
   
   // FIX: Call this function for ALL users, not just Admins.
@@ -182,13 +184,16 @@ function populateEmployeeFilter() {
     adminEmployeeFilter.innerHTML = '<option value="">All Employees</option>';
     overtimeEmployeeSelect.innerHTML = '<option value="">Select Employee</option>';
     salaryEmployeeFilter.innerHTML = '<option value="">Select Employee</option>';
-    
+    let regEmpOptions = '';
     employees.forEach(function(emp) {
       const option = '<option value="' + emp.employeeId + '">' + emp.name + ' (' + emp.employeeId + ')</option>';
       adminEmployeeFilter.innerHTML += option;
       overtimeEmployeeSelect.innerHTML += option;
       salaryEmployeeFilter.innerHTML += option;
+      regEmpOptions += option;
     });
+    const regEmp = document.getElementById('reg-employee');
+    if (regEmp) regEmp.innerHTML = '<option value="">Select Employee</option>' + regEmpOptions;
 
     if (AppState.user.role !== "Admin") {
       overtimeEmployeeSelect.classList.add('d-none');
@@ -695,6 +700,65 @@ function ensureGrids() {
     }
   });
   createGrid({
+    id: 'reg', extraHtml:
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="openRegularisationModal()"><i class="bi bi-plus-circle"></i> New request</button></div>',
+    toolbarEl: 'reg-toolbar', pagerEl: 'reg-pager', bodyEl: 'reg-records-table', tableEl: 'reg-table',
+    colspan: 8, emptyText: 'No regularisation requests yet.',
+    selects: [{ label: 'Status', value: function(r) { return r.status; } }, { label: 'Type', value: function(r) { return r.type; } }],
+    sorts: [
+      { label: 'Date: Newest first', key: 'date', dir: 'desc' },
+      { label: 'Date: Oldest first', key: 'date', dir: 'asc' },
+      { label: 'Name: A → Z', key: 'employeeName', dir: 'asc' },
+      { label: 'Name: Z → A', key: 'employeeName', dir: 'desc' }
+    ],
+    defaultSort: { key: 'date', dir: 'desc' },
+    columns: [{ key: 'date' }, { key: 'employeeName' }, { key: 'type' }, { key: 'inTime' }, { key: 'outTime' }, { key: 'reason' }, { key: 'status' }, {}],
+    searchText: function(r) { return [r.date, r.employeeId, r.employeeName, r.type, r.inTime, r.outTime, r.reason, r.status, r.actionBy, r.remark].join(' '); },
+    rowHtml: function(r) {
+      const isAdmin = AppState.user.role === 'Admin';
+      let act = '';
+      if (r.status === 'Pending') {
+        if (isAdmin) act = '<div class="btn-group"><button class="btn btn-sm btn-success" title="Approve" onclick="decideReg(\'' + esc(r.requestId) + '\',\'Approved\')"><i class="bi bi-check-lg"></i></button>' +
+          '<button class="btn btn-sm btn-danger" title="Reject" onclick="decideReg(\'' + esc(r.requestId) + '\',\'Rejected\')"><i class="bi bi-x-lg"></i></button></div>';
+        else act = '<button class="btn btn-sm btn-outline-secondary py-0" onclick="cancelReg(\'' + esc(r.requestId) + '\')">Cancel</button>';
+      } else if (r.actionBy) {
+        act = '<small class="text-muted">' + esc(r.actionBy) + (r.remark ? ' • ' + esc(r.remark) : '') + '</small>';
+      }
+      return '<tr><td>' + esc(mdyOfYmd(r.date)) + '</td><td>' + esc(r.employeeName) + ' <small class="text-muted">(' + esc(r.employeeId) + ')</small></td>' +
+        '<td>' + esc(r.type) + '</td><td>' + (r.inTime ? formatTimeWithAMPM(r.inTime) : '—') + '</td><td>' + (r.outTime ? formatTimeWithAMPM(r.outTime) : '—') + '</td>' +
+        '<td>' + esc(r.reason) + '</td><td>' + pill(r.status) + '</td><td>' + act + '</td></tr>';
+    }
+  });
+  createGrid({
+    id: 'act', extraHtml:
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">From date</label><input type="date" id="act-start-date" class="form-control"></div>' +
+      '<div class="col-6 col-md-2"><label class="form-label small mb-1">To date</label><input type="date" id="act-end-date" class="form-control"></div>' +
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="loadActivityLog()"><i class="bi bi-funnel"></i> Load</button></div>',
+    toolbarEl: 'act-toolbar', pagerEl: 'act-pager', bodyEl: 'act-records-table', tableEl: 'act-table',
+    colspan: 8, emptyText: 'No activity found for this period.',
+    selects: [
+      { label: 'User', value: function(r) { return r.name || r.employeeId; } },
+      { label: 'Category', value: function(r) { return r.category; } },
+      { label: 'Action', value: function(r) { return r.action; } },
+      { label: 'Result', value: function(r) { return r.result; } }
+    ],
+    sorts: [
+      { label: 'Latest first', key: 'ts', dir: 'desc' },
+      { label: 'Oldest first', key: 'ts', dir: 'asc' },
+      { label: 'User: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'User: Z \u2192 A', key: 'name', dir: 'desc' }
+    ],
+    defaultSort: { key: 'ts', dir: 'desc' },
+    columns: [{ key: 'ts' }, { key: 'name' }, { key: 'role' }, { key: 'category' }, { key: 'action' }, { key: 'details' }, { key: 'target' }, { key: 'result' }],
+    searchText: function(r) { return [r.time, r.employeeId, r.name, r.role, r.category, r.action, r.details, r.target, r.result].join(' '); },
+    rowHtml: function(r) {
+      const cls = r.result === 'Failed' ? 'bad' : 'ok';
+      return '<tr><td style="white-space:nowrap">' + esc(r.time) + '</td><td>' + esc(r.name) + ' <small class="text-muted">(' + esc(r.employeeId) + ')</small></td>' +
+        '<td>' + esc(r.role) + '</td><td>' + esc(r.category) + '</td><td><b>' + esc(r.action) + '</b></td>' +
+        '<td>' + esc(r.details) + '</td><td>' + esc(r.target) + '</td><td><span class="pill pill-' + cls + '">' + esc(r.result) + '</span></td></tr>';
+    }
+  });
+  createGrid({
     id: 'pending', toolbarEl: 'pending-toolbar', pagerEl: 'pending-pager', bodyEl: 'leave-approval-table', tableEl: 'pending-table',
     colspan: 6, emptyText: 'No pending leave requests.',
     dateOf: function(r) { return mdyToYmd(r.fromDate); },
@@ -842,6 +906,7 @@ function loadAdminRecords() {
     console.error("loadAdminRecords error: " + error.message);
     document.getElementById('admin-records-table').innerHTML = '<tr><td colspan="20" class="text-center text-danger">Error: ' + error.message + '</td></tr>';
   }).getAllEmployeeRecords(filters);
+  logView('Viewed Employee Records', (filters.startDate || '') + ' to ' + (filters.endDate || '') + (filters.employeeId ? ' | ' + filters.employeeId : ' | all employees'));
 }
 
 function renderAdminRecords(records) {
@@ -916,6 +981,131 @@ function openOvertimeFor(employeeId, dateYmd) {
   document.getElementById('overtime-employee').value = employeeId;
   document.getElementById('overtime-date').value = dateYmd;
   fetchOvertimeDetailsForAdmin();
+}
+
+// --- ACTIVITY LOG (admin) ---
+function mdyOfYmd(s) { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[2] + '/' + m[3] + '/' + m[1] : (s || ''); }
+
+function logView(action, details, target) {
+  google.script.run.logClientEvent(AppState.user.employeeId, 'Viewed', action, (target ? target + ' | ' : '') + details);
+}
+
+function loadActivityLog() {
+  if (AppState.user.role !== "Admin") return;
+  ensureGrids();
+  const sd = document.getElementById('act-start-date'), ed = document.getElementById('act-end-date');
+  if (!sd.value && !ed.value && !sd.dataset.init) { // first open: last 7 days
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 6));
+    ed.value = ymd(n);
+    sd.dataset.init = '1';
+  }
+  showLoader("Loading activity log...");
+  google.script.run.withSuccessHandler(function(rows) {
+    hideLoader();
+    gridSetData('act', rows || []);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load activity log: " + error.message);
+  }).getActivityLog(AppState.user.employeeId, { startDate: sd.value, endDate: ed.value });
+}
+
+// --- REGULARISATION ---
+function loadRegularisations() {
+  ensureGrids();
+  showLoader("Loading regularisation requests...");
+  google.script.run.withSuccessHandler(function(rows) {
+    hideLoader();
+    gridSetData('reg', rows || []);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Could not load requests: " + error.message);
+  }).getRegularisations(AppState.user.employeeId);
+}
+
+function openRegularisationModal() {
+  const isAdmin = AppState.user.role === 'Admin';
+  document.getElementById('reg-employee-wrap').classList.toggle('d-none', !isAdmin);
+  document.getElementById('reg-now-wrap').classList.toggle('d-none', !isAdmin);
+  document.getElementById('reg-employee').value = '';
+  document.getElementById('reg-now').checked = false;
+  document.getElementById('reg-date').value = '';
+  document.getElementById('reg-date').max = ymd(new Date());
+  document.getElementById('reg-type').value = 'Full Day';
+  document.getElementById('reg-in').value = '';
+  document.getElementById('reg-out').value = '';
+  document.getElementById('reg-reason').value = '';
+  regTypeChanged();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('regModal')).show();
+}
+
+function regTypeChanged() {
+  const t = document.getElementById('reg-type').value;
+  document.getElementById('reg-in-wrap').classList.toggle('d-none', t === 'Evening (Punch Out)');
+  document.getElementById('reg-out-wrap').classList.toggle('d-none', t === 'Morning (Punch In)');
+}
+
+function submitRegularisation() {
+  const isAdmin = AppState.user.role === 'Admin';
+  const d = {
+    requesterId: AppState.user.employeeId,
+    employeeId: isAdmin ? document.getElementById('reg-employee').value : AppState.user.employeeId,
+    date: document.getElementById('reg-date').value,
+    type: document.getElementById('reg-type').value,
+    inTime: document.getElementById('reg-in').value,
+    outTime: document.getElementById('reg-out').value,
+    reason: document.getElementById('reg-reason').value,
+    approveNow: isAdmin && document.getElementById('reg-now').checked
+  };
+  if (!d.employeeId) { alert('Please select an employee.'); return; }
+  if (!d.date) { alert('Please choose the date.'); return; }
+  if (d.type !== 'Evening (Punch Out)' && !d.inTime) { alert('Please enter the In time.'); return; }
+  if (d.type !== 'Morning (Punch In)' && !d.outTime) { alert('Please enter the Out time.'); return; }
+  if (!d.reason.trim()) { alert('Please give a reason.'); return; }
+  showLoader("Submitting...");
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    alert(r.message);
+    if (r.status === 'success') {
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('regModal')).hide();
+      loadRegularisations();
+      if (typeof personalLoaded !== 'undefined' && personalLoaded) loadPersonalRecords();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Submission failed: " + error.message);
+  }).submitRegularisation(d);
+}
+
+function decideReg(requestId, status) {
+  let remark = '';
+  if (status === 'Rejected') { remark = prompt('Reason for rejecting (optional):') || ''; }
+  else if (!confirm('Approve this request? The attendance record will be updated.')) return;
+  showLoader("Updating...");
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    if (r.status !== 'success') alert(r.message);
+    loadRegularisations();
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Failed: " + error.message);
+  }).decideRegularisation(requestId, status, remark, AppState.user.employeeId);
+}
+
+function cancelReg(requestId) {
+  if (!confirm('Cancel this request?')) return;
+  showLoader("Cancelling...");
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    if (r.status !== 'success') alert(r.message);
+    loadRegularisations();
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert("Failed: " + error.message);
+  }).cancelRegularisation(requestId, AppState.user.employeeId);
 }
 
 // --- OVERTIME ---
@@ -1043,6 +1233,7 @@ function submitOvertime() {
     employeeId: employeeId,
     type: "Overtime",
     byAdmin: !isEmployee,
+    actorId: AppState.user.employeeId,
     morningApproved: morningApproved,
     eveningApproved: eveningApproved,
     otDate: otDate
@@ -1141,6 +1332,7 @@ function loadSalaryDetails() {
     console.error("loadSalaryDetails error: " + error.message);
     document.getElementById('salary-details-container').innerHTML = '<div class="text-center text-danger">Error: ' + error.message + '</div>';
   }).getSalaryDetails(employeeId, startDate, endDate);
+  logView('Viewed Salary', startDate + ' to ' + endDate, employeeId);
 }
 
 function renderSalaryDetails(response) {
@@ -1184,6 +1376,7 @@ function loadAllSalaryDetails() {
     console.error("loadAllSalaryDetails error: " + error.message);
     alert('Could not load salary details: ' + error.message);
   }).getAllSalaryDetails(startDate, endDate);
+  logView('Viewed Salary (all employees)', startDate + ' to ' + endDate);
 }
 
 function renderAllSalaryDetails(response) {
@@ -1327,6 +1520,6 @@ function handleApproval(rowNum, status) {
   }).withFailureHandler(function(error) {
     hideLoader();
     alert("Update failed: " + error.message);
-  }).updateLeaveStatus(rowNum, status);
+  }).updateLeaveStatus(rowNum, status, AppState.user.employeeId);
 }
 </script>

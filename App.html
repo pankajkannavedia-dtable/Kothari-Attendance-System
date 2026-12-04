@@ -50,6 +50,8 @@
         <button class="nav-link" id="nav-leave-app-tab" data-bs-toggle="tab" data-bs-target="#nav-leave-app" type="button" role="tab" aria-controls="nav-leave-app" aria-selected="false"><i class="bi bi-calendar-plus text-info"></i> Leave Application</button>
         <button class="nav-link" id="nav-personal-tab" data-bs-toggle="tab" data-bs-target="#nav-personal" type="button" role="tab" aria-controls="nav-personal" aria-selected="false" onclick="loadPersonalRecords()"><i class="bi bi-person-lines-fill text-info"></i> Personal Records</button>
         <button class="nav-link d-none" id="nav-admin-tab" data-bs-toggle="tab" data-bs-target="#nav-admin" type="button" role="tab" aria-controls="nav-admin" aria-selected="false" onclick="loadAdminRecords()"><i class="bi bi-people-fill text-secondary"></i> Employee Records</button>
+        <button class="nav-link" id="nav-reg-tab" data-bs-toggle="tab" data-bs-target="#nav-reg" type="button" role="tab" aria-controls="nav-reg" aria-selected="false" onclick="loadRegularisations()"><i class="bi bi-pencil-square text-primary"></i> Regularisation</button>
+        <button class="nav-link d-none" id="nav-activity-tab" data-bs-toggle="tab" data-bs-target="#nav-activity" type="button" role="tab" aria-controls="nav-activity" aria-selected="false" onclick="loadActivityLog()"><i class="bi bi-activity text-secondary"></i> Activity Log</button>
         <button class="nav-link d-none" id="nav-overtime-tab" data-bs-toggle="tab" data-bs-target="#nav-overtime" type="button" role="tab" aria-controls="nav-overtime" aria-selected="false" onclick="loadOvertimeRecords()"><i class="bi bi-hourglass-split text-danger"></i> Overtime</button>
         <button class="nav-link d-none" id="nav-leave-approval-tab" data-bs-toggle="tab" data-bs-target="#nav-leave-approval" type="button" role="tab" aria-controls="nav-leave-approval" aria-selected="false" onclick="loadPendingLeaveRequests()"><i class="bi bi-check-circle-fill text-success"></i> Leave Approvals</button>
         <button class="nav-link d-none" id="nav-leave-tab" data-bs-toggle="tab" data-bs-target="#nav-leave" type="button" role="tab" aria-controls="nav-leave" aria-selected="false" onclick="loadEmployeesOnLeave()"><i class="bi bi-calendar-x text-warning"></i> Employees on Leave</button>
@@ -140,6 +142,52 @@
           </table>
         </div>
         <div id="admin-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-reg" role="tabpanel" aria-labelledby="nav-reg-tab">
+        <h4 class="mb-3">Regularisation</h4>
+        <div id="reg-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="reg-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Employee</th>
+                <th>Type</th>
+                <th>In</th>
+                <th>Out</th>
+                <th>Reason</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="reg-records-table"></tbody>
+          </table>
+        </div>
+        <div id="reg-pager" class="mt-2"></div>
+      </div>
+
+      <div class="tab-pane fade p-3 fit-pane" id="nav-activity" role="tabpanel" aria-labelledby="nav-activity-tab">
+        <h4 class="mb-3">Activity Log</h4>
+        <div id="act-toolbar"></div>
+        <div class="table-responsive">
+          <table class="table table-striped table-hover" id="act-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>User</th>
+                <th>Role</th>
+                <th>Category</th>
+                <th>Action</th>
+                <th>Details</th>
+                <th>Target</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody id="act-records-table"></tbody>
+          </table>
+        </div>
+        <div id="act-pager" class="mt-2"></div>
       </div>
 
       <div class="tab-pane fade p-3 fit-pane" id="nav-overtime" role="tabpanel" aria-labelledby="nav-overtime-tab">
@@ -292,6 +340,60 @@
   </div>
 
  
+  <!-- Regularisation Modal -->
+  <div class="modal fade" id="regModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">Attendance Regularisation</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3 d-none" id="reg-employee-wrap">
+            <label class="form-label small mb-1">Employee</label>
+            <select id="reg-employee" class="form-select"><option value="">Select Employee</option></select>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6">
+              <label class="form-label small mb-1">Date</label>
+              <input type="date" id="reg-date" class="form-control">
+            </div>
+            <div class="col-6">
+              <label class="form-label small mb-1">What is missing?</label>
+              <select id="reg-type" class="form-select" onchange="regTypeChanged()">
+                <option>Full Day</option>
+                <option>Morning (Punch In)</option>
+                <option>Evening (Punch Out)</option>
+              </select>
+            </div>
+          </div>
+          <div class="row g-2 mb-3">
+            <div class="col-6" id="reg-in-wrap">
+              <label class="form-label small mb-1">In time</label>
+              <input type="time" id="reg-in" class="form-control">
+            </div>
+            <div class="col-6" id="reg-out-wrap">
+              <label class="form-label small mb-1">Out time</label>
+              <input type="time" id="reg-out" class="form-control">
+            </div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small mb-1">Reason</label>
+            <textarea id="reg-reason" class="form-control" rows="2" placeholder="e.g. Forgot to punch in / phone battery dead"></textarea>
+          </div>
+          <div class="form-check d-none" id="reg-now-wrap">
+            <input class="form-check-input" type="checkbox" id="reg-now">
+            <label class="form-check-label" for="reg-now">Approve immediately (employee asked in person)</label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+          <button type="button" class="btn btn-primary" onclick="submitRegularisation()">Submit</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Overtime Management Modal -->
   <div class="modal fade" id="leaveOvertimeModal" tabindex="-1" aria-labelledby="leaveOvertimeModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">

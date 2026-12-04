@@ -63,7 +63,7 @@ function calculateOTHours(inTimeVal, outTimeVal, dateVal) {
 
 
 /**
- * Grace rule for what the UI shows: punch-in between 10:01 and 10:30 is shown as 10:00 and
+ * Grace rule for what the UI shows: punch-in between 10:01 and 10:30 still shows the real time, but
  * the work hours are counted from 10:00. From 10:31 on (or before 10:00) the real time is used.
  * Returns { inTime, totalHours } (totalHours is left untouched unless the rule applies and an Out time exists).
  */
@@ -77,7 +77,7 @@ function applyInGrace(inVal, outVal, totalVal) {
     if (diff < 0) diff += 1440;
     total = (Math.round(diff / 60 * 100) / 100).toFixed(2);
   }
-  return { inTime: '10:00', totalHours: total };
+  return { inTime: inVal, totalHours: total }; // In time stays real; only the hours count from 10:00
 }
 
 /**
@@ -247,6 +247,7 @@ function login(employeeId, password) {
     const data = sheet.getDataRange().getValues();
     for (let i = 1; i < data.length; i++) {
       if (data[i][0] == employeeId && data[i][2] == password) {
+        logActivity_(String(data[i][0]), "Account", "Login", "Logged in");
         return {
           status: "success",
           employeeId: data[i][0],
@@ -255,6 +256,7 @@ function login(employeeId, password) {
         };
       }
     }
+    logActivity_("", "Account", "Login failed", "Wrong ID or password for ID '" + String(employeeId).substring(0, 40) + "'", { result: "Failed", actorName: String(employeeId).substring(0, 40) });
     return { status: "error", message: "Invalid Employee ID or Password." };
   } catch (e) {
     Logger.log(`login error: ${e.message}`);
@@ -284,6 +286,7 @@ function punchInOut(data) {
       for (let i = existing.length - 1; i >= 1; i--) {
         const recDate = new Date(existing[i][0]);
         if (String(existing[i][1]).trim() === String(employeeId).trim() && recDate.toDateString() === todayStr && existing[i][3] !== "") {
+          logActivity_(employeeId, "Attendance", "Punch In", "Rejected: already punched in today", { result: "Failed" });
           return JSON.stringify({ status: "error", message: "You have already punched in today." });
         }
       }
@@ -299,6 +302,7 @@ function punchInOut(data) {
         "", "", "", "", "", "", ""      // Other columns are blank initially
       ];
       logSheet.appendRow(newRowData);
+      logSheet.getRange(logSheet.getLastRow(), 1).setNumberFormat("mm/dd/yyyy hh:mm:ss"); // e.g. 11/21/2026 10:04:25
 
     } else { // action === "Out"
       const sheetData = logSheet.getDataRange().getValues();
@@ -323,6 +327,7 @@ function punchInOut(data) {
             break;
           }
         }
+        logActivity_(employeeId, "Attendance", "Punch Out", alreadyOut ? "Rejected: already punched out today" : "Rejected: not punched in today", { result: "Failed" });
         return JSON.stringify({
           status: "error",
           message: alreadyOut ? "You have already punched out today." : "Punch Out failed. You have not punched in today."
@@ -341,6 +346,7 @@ function punchInOut(data) {
     // Call the new status calculation function after every successful punch
     updateDayStatusAndTotalHours(employeeId, new Date());
     
+    logActivity_(employeeId, "Attendance", "Punch " + action, "Time " + currentTime + " | Geofence: " + geofenceCheck.status + " | Location: " + geofenceCheck.locationName + " | GPS " + latitude + ", " + longitude);
     return JSON.stringify({ status: "success", message: `Punch ${action} successful! (${geofenceCheck.status})` });
   } catch (e) {
     Logger.log(`punchInOut error: ${e.message}`);
@@ -1343,6 +1349,7 @@ function submitLeaveOvertime(data) {
 
       const msg = `Overtime for ${otDate}: Morning ${morningStatus} (${ot.earlyMins} min), ` +
                   `Evening ${eveningStatus} (${ot.lateMins} min). OT credited = ${overtimeHours}.`;
+      logActivity_(data.actorId || (data.byAdmin ? '' : employeeId), "Overtime", data.byAdmin ? "Overtime reviewed" : "Overtime requested", msg, { target: employeeId });
       return JSON.stringify({ status: "success", message: msg });
     }
     
@@ -1435,6 +1442,7 @@ function submitLeaveApplication(data) {
     
     sendLeaveRequestEmail(data);
     
+    logActivity_(employeeId, "Leave", "Leave applied", formattedStartDate + " to " + formattedEndDate + " | " + leaveType + (leaveTime && leaveTime !== 'N/A' ? " at " + leaveTime : "") + " | Reason: " + reason);
     return JSON.stringify({ status: "success", message: "Leave application submitted successfully." });
   } catch (e) {
     Logger.log(`submitLeaveApplication error: ${e.message}`);
@@ -1545,7 +1553,7 @@ function getGroupedPendingLeaveRequests() {
     return [];
   }
 }
-function updateLeaveStatus(rowNum, newStatus) {
+function updateLeaveStatus(rowNum, newStatus, actorId) {
   try {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("AttendanceLog");
     
@@ -1555,6 +1563,11 @@ function updateLeaveStatus(rowNum, newStatus) {
 
     if (leaveStatusCol > 0) {
       sheet.getRange(rowNum, leaveStatusCol).setValue(newStatus);
+      try {
+        const rv = sheet.getRange(rowNum, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+        const g = function (n) { const k = otCol(headers, n); return k >= 0 ? rv[k] : ''; };
+        logActivity_(actorId, "Leave", "Leave " + newStatus, rv[2] + " | " + g("FromDate") + " to " + g("ToDate") + " | " + g("LeaveType") + " | Reason: " + g("LeaveReason"), { target: rv[1] });
+      } catch (x) {}
       return JSON.stringify({ status: "success", message: `Leave request updated to ${newStatus}.` });
     } else {
       throw new Error("'LeaveApproved' column not found.");
@@ -1567,7 +1580,7 @@ function updateLeaveStatus(rowNum, newStatus) {
 /**
  * Updates the status of a grouped leave request.
  */
-function updateGroupedLeaveStatus(requestIdentifier, newStatus) {
+function updateGroupedLeaveStatus(requestIdentifier, newStatus, actorId) {
   try {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("AttendanceLog");
     const data = sheet.getDataRange().getValues();
@@ -1598,6 +1611,7 @@ function updateGroupedLeaveStatus(requestIdentifier, newStatus) {
         sheet.getRange(i + 1, statusIdx + 1).setValue(newStatus); // Update LeaveApproved column
       }
     }
+    logActivity_(actorId, "Leave", "Leave " + newStatus, fromDate + " to " + toDate + " | Reason: " + reason, { target: employeeId });
     return JSON.stringify({ status: "success", message: `Leave request updated to ${newStatus}.` });
   } catch (e) {
     Logger.log(`updateGroupedLeaveStatus error: ${e.message}`);
