@@ -407,7 +407,7 @@ function renderPersonalRecords(records) {
            '</div>' +
            '<div class="row mt-2 small">' +
              '<div class="col-6 border-end">' +
-               '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(adj.time) + '</div>' +
+               '<div><i class="bi bi-box-arrow-in-right text-success"></i> <b>In:</b> ' + formatTimeWithAMPM(record.inTime) + '</div>' +
                '<div class="text-muted">' + (record.inLocation || 'No Loc') + '</div>' +
                (record.inImageUrl && record.inImageUrl !== 'N/A' ? '<a href="' + record.inImageUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 mt-1">View Photo</a>' : '') +
              '</div>' +
