@@ -60,32 +60,77 @@ function formatCurrency(amount) {
 // --- INITIALIZATION ---
 // Fit the active data tab to the visible window so only its data area scrolls
 function sizePersonalPane() {
+  // A data tab fills exactly the content column (top of the tab to the bottom of the column),
+  // so the column itself never needs a scrollbar; only the table / cards inside scroll.
+  const host = document.getElementById('nav-tabContent');
   document.querySelectorAll('.tab-pane.fit-pane').forEach(function(el) {
     if (!el.classList.contains('active')) { el.style.height = ''; return; }
-    const top = el.getBoundingClientRect().top + window.scrollY;
-    el.style.height = Math.max(320, window.innerHeight - top) + 'px';
+    if (host) host.scrollTop = 0;
+    const top = el.getBoundingClientRect().top;
+    const bottom = host ? host.getBoundingClientRect().bottom : window.innerHeight;
+    el.style.height = Math.max(320, Math.floor(bottom - top)) + 'px';
   });
 }
 window.addEventListener('resize', sizePersonalPane);
 document.addEventListener('shown.bs.tab', function() { sizePersonalPane(); closeNavMenu(); });
 
-// --- mobile hamburger menu ---
-function toggleNavMenu(e) {
-  if (e) e.stopPropagation();
-  const open = document.getElementById('nav-tab').classList.toggle('open');
-  document.getElementById('nav-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+// --- account card (avatar / name in the header) ---
+function closeUserCard() {
+  const c = document.getElementById('user-card'); if (c) c.classList.remove('open');
+  const b = document.getElementById('user-chip'); if (b) b.setAttribute('aria-expanded', 'false');
 }
-function closeNavMenu() {
-  const t = document.getElementById('nav-tab');
-  if (t) t.classList.remove('open');
-  const b = document.getElementById('nav-toggle');
-  if (b) b.setAttribute('aria-expanded', 'false');
+function toggleUserCard(e) {
+  if (e) e.stopPropagation();
+  const c = document.getElementById('user-card'), b = document.getElementById('user-chip');
+  if (c.classList.contains('open')) { closeUserCard(); return; }
+  if (c.parentNode !== document.body) document.body.appendChild(c);
+  c.classList.add('open');
+  const r = b.getBoundingClientRect();
+  c.style.top = (r.bottom + 8) + 'px';
+  c.style.left = Math.max(8, Math.min(r.right - c.offsetWidth, window.innerWidth - c.offsetWidth - 8)) + 'px';
+  b.setAttribute('aria-expanded', 'true');
 }
 document.addEventListener('click', function(e) {
-  if (!e.target.closest('#nav-tab') && !e.target.closest('#nav-toggle')) closeNavMenu();
+  const c = document.getElementById('user-card');
+  if (c && c.classList.contains('open') && !c.contains(e.target) && !e.target.closest('#user-chip')) closeUserCard();
+});
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') closeUserCard(); });
+window.addEventListener('resize', closeUserCard);
+document.addEventListener('shown.bs.tab', closeUserCard);
+
+// --- sidebar: desktop collapses to icons, mobile slides in as a drawer ---
+function isMobileNav() { return window.innerWidth < 768; }
+function toggleNavMenu(e) {
+  if (e) e.stopPropagation();
+  const btn = document.getElementById('nav-toggle');
+  if (isMobileNav()) {
+    const open = document.body.classList.toggle('nav-open');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  } else {
+    const collapsed = document.body.classList.toggle('sidebar-collapsed');
+    try { localStorage.setItem('navCollapsed', collapsed ? '1' : '0'); } catch (x) {}
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    setTimeout(sizePersonalPane, 280);
+  }
+}
+function closeNavMenu() {
+  document.body.classList.remove('nav-open');
+  const b = document.getElementById('nav-toggle');
+  if (b && isMobileNav()) b.setAttribute('aria-expanded', 'false');
+}
+function syncHeaderHeight() {
+  const hd = document.querySelector('.app-header');
+  if (hd) document.documentElement.style.setProperty('--hdr', hd.offsetHeight + 'px');
+}
+window.addEventListener('resize', function() { syncHeaderHeight(); if (!isMobileNav()) document.body.classList.remove('nav-open'); });
+document.addEventListener('DOMContentLoaded', function() {
+  try { if (localStorage.getItem('navCollapsed') === '1') document.body.classList.add('sidebar-collapsed'); } catch (x) {}
+  syncHeaderHeight();
 });
 
 document.addEventListener("DOMContentLoaded", function() {
+  const saved = remGet();
+  if (saved) { document.getElementById("employeeId").value = saved; document.getElementById("lg-remember").checked = true; }
   const loggedInUser = sessionStorage.getItem("attendanceUser");
   if (loggedInUser) {
     AppState.user = JSON.parse(loggedInUser);
@@ -105,6 +150,30 @@ function hideLoader() {
   if (loader) loader.classList.add('d-none');
 }
 
+// --- "Remember my ID": browser storage first, a cookie as backup (the app runs inside Google's frame, which some browsers restrict) ---
+function remGet() {
+  try { const v = localStorage.getItem('savedEmpId'); if (v) return v; } catch (x) {}
+  const m = document.cookie.match(/(?:^|;\s*)savedEmpId=([^;]*)/);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+function remSet(id) {
+  let ok = false;
+  try { if (id) localStorage.setItem('savedEmpId', id); else localStorage.removeItem('savedEmpId'); ok = true; } catch (x) {}
+  try {
+    document.cookie = 'savedEmpId=' + (id ? encodeURIComponent(id) : '') + '; path=/; max-age=' + (id ? 31536000 : 0) + '; SameSite=None; Secure';
+    if (id && document.cookie.indexOf('savedEmpId=') >= 0) ok = true;
+  } catch (x) {}
+  return ok;
+}
+function onRememberToggle(cb) {
+  const note = document.getElementById('lg-remember-note');
+  if (!cb.checked) { remSet(''); note.classList.add('d-none'); return; }
+  const id = document.getElementById('employeeId').value.trim() || '(test)';
+  const ok = remSet(id) && remGet() === id;
+  if (id === '(test)') remSet('');
+  note.classList.toggle('d-none', ok);
+}
+
 // --- AUTHENTICATION FLOW ---
 function handleLogin() {
   const employeeId = document.getElementById("employeeId").value.trim();
@@ -113,7 +182,9 @@ function handleLogin() {
     showLoginError("Please enter both ID and Password."); 
     return; 
   }
-  showLoader("Logging in...");
+  if (document.getElementById("lg-remember").checked) remSet(employeeId); else remSet('');
+  clearLoginError();
+  showLoader("Signing you in...");
   google.script.run.withSuccessHandler(onLoginSuccess).withFailureHandler(onLoginFailure).login(employeeId, password);
 }
 
@@ -142,11 +213,26 @@ function handleLogout() {
   document.getElementById("login-view").classList.remove("d-none");
 }
 
+function clearLoginError() {
+  const e = document.getElementById("login-error");
+  if (e) e.classList.add("d-none");
+}
+function toggleLoginPass() {
+  const inp = document.getElementById("password"), ic = document.querySelector("#lg-eye i");
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  ic.className = show ? "bi bi-eye-slash" : "bi bi-eye";
+}
+function loginCapsCheck(e) {
+  const on = !!(e.getModifierState && e.getModifierState("CapsLock"));
+  document.getElementById("lg-caps").classList.toggle("d-none", !on);
+}
 function showLoginError(message) { 
   const errorDiv = document.getElementById("login-error"); 
   if(errorDiv) {
     errorDiv.innerText = message; 
     errorDiv.classList.remove("d-none"); 
+    errorDiv.classList.remove("shake"); void errorDiv.offsetWidth; errorDiv.classList.add("shake");
   } else {
     alert(message);
   }
@@ -156,7 +242,15 @@ function showLoginError(message) {
 function showMainApp() {
   document.getElementById("login-view").classList.add("d-none");
   document.getElementById("main-app-view").classList.remove("d-none");
-  document.getElementById("user-greeting").innerText = "Welcome, " + AppState.user.name;
+  document.getElementById("user-greeting").innerText = AppState.user.name;
+  document.getElementById("user-role").innerText = AppState.user.role || '';
+  document.getElementById("user-avatar").innerText = String(AppState.user.name || '?').trim().charAt(0);
+  document.getElementById("uc-avatar").innerText = String(AppState.user.name || '?').trim().charAt(0);
+  document.getElementById("uc-name").innerText = AppState.user.name || '';
+  document.getElementById("uc-meta").innerText = (AppState.user.role || '') + ' • ID ' + (AppState.user.employeeId || '');
+  animateWelcome(AppState.user.name);
+  syncHeaderHeight();
+  sizePersonalPane();
   
   if (AppState.user.role === "Admin") {
     document.getElementById("nav-admin-tab").classList.remove("d-none");
@@ -165,6 +259,9 @@ function showMainApp() {
     document.getElementById("nav-leave-approval-tab").classList.remove("d-none");
     document.getElementById("nav-overtime-tab").classList.remove("d-none");
     document.getElementById("nav-activity-tab").classList.remove("d-none");
+    document.getElementById("nav-dash-tab").classList.remove("d-none");
+    document.getElementById("nav-emp-tab").classList.remove("d-none");
+    document.querySelectorAll("#nav-tab .nav-group.admin-only").forEach(function(g) { g.classList.remove("d-none"); });
   } 
   
   // FIX: Call this function for ALL users, not just Admins.
@@ -173,6 +270,19 @@ function showMainApp() {
   populateEmployeeFilter(); 
   
   updatePunchButtonState();
+}
+
+// Animated "Welcome <name>" on the Punch page: letters pop in one by one
+function animateWelcome(name) {
+  const el = document.getElementById('welcome-name');
+  if (!el) return;
+  el.setAttribute('aria-label', name);
+  el.innerHTML = '';
+  String(name || '').split('').forEach(function(c, i) {
+    const s = document.createElement('span');
+    if (c === ' ') { s.className = 'sp'; } else { s.className = 'ch'; s.textContent = c; s.style.animationDelay = (i * 0.12) + 's'; s.style.color = 'hsl(' + Math.min(330, 200 + i * 14) + ',80%,52%)'; }
+    el.appendChild(s);
+  });
 }
 
 function populateEmployeeFilter() {
@@ -192,6 +302,7 @@ function populateEmployeeFilter() {
       salaryEmployeeFilter.innerHTML += option;
       regEmpOptions += option;
     });
+    dashSetEmployees(employees);
     const regEmp = document.getElementById('reg-employee');
     if (regEmp) regEmp.innerHTML = '<option value="">Select Employee</option>' + regEmpOptions;
 
@@ -248,9 +359,13 @@ function updatePunchButtonState() {
 // --- PUNCH IN/OUT FLOW ---
 function initiatePunch(action) {
   AppState.currentAction = action;
+  // Apps Script blocks camera access in its own frame, so the camera runs in a popup page (GitHub Pages).
+  // The popup must be opened right here, inside the click, or browsers will block it.
+  AppState.popupBlocked = !openCameraPopup(''); // if blocked we continue and offer the file/camera-app fallback
   showLoader("Getting your location...");
   if (!navigator.geolocation) { 
     alert("Geolocation is not supported."); 
+    closeCameraPopup();
     hideLoader(); 
     return; 
   }
@@ -262,6 +377,7 @@ function initiatePunch(action) {
     },
     function() { 
       alert("Unable to retrieve your location."); 
+      closeCameraPopup();
       hideLoader(); 
     },
     { enableHighAccuracy: true }
@@ -275,11 +391,13 @@ function verifyGeofenceAndProceed() {
     if (geoStatus && geoStatus.status === 'In Range') {
       openCameraModal();
     } else {
+      closeCameraPopup();
       showGeofenceAlert("You are out of range. Punching is disabled.<br><small>(" + (geoStatus ? geoStatus.status : 'Unknown error') + ")</small>");
     }
   }).withFailureHandler(function(error) {
     hideLoader();
     console.error("verifyGeofenceAndProceed error: " + error.message);
+    closeCameraPopup();
     showGeofenceAlert("Geofence verification failed: " + error.message);
   }).checkGeofence(AppState.user.employeeId, AppState.currentLocation.latitude, AppState.currentLocation.longitude);
 }
@@ -290,41 +408,111 @@ function showGeofenceAlert(message) {
   alertModal.show();
 }
 
-// --- CAMERA FLOW ---
-function openCameraModal() {
-  const cameraModal = new bootstrap.Modal(document.getElementById('cameraModal'));
-  resetCameraModal();
-  cameraModal.show();
-  navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
-    .then(function(stream) {
-      const video = document.getElementById('video');
-      video.srcObject = stream;
-      video.play();
-    }).catch(function(err) {
-      console.error("openCameraModal error: " + err.message);
-      alert("Could not access the camera.");
-    });
+// --- CAMERA FLOW (camera page hosted on GitHub Pages, opened in a popup) ---
+// Repo: https://github.com/pankajkannavedia-dtable/kothari-camera-bridge
+const CAMERA_URL = 'https://pankajkannavedia-dtable.github.io/kothari-camera-bridge/';
+const CAMERA_ORIGIN = 'https://pankajkannavedia-dtable.github.io';
+var camWatch = null;
+
+function openCameraPopup(url) {
+  let w = null;
+  try { w = window.open(url || 'about:blank', 'kothariCamera', 'width=520,height=720,left=120,top=60'); } catch (e) { w = null; }
+  if (!w) { return false; }
+  AppState.camWin = w;
+  if (!url) {
+    try { w.document.write('<body style="font-family:sans-serif;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;height:100vh;margin:0">Checking your location&hellip;</body>'); } catch (e) {}
+  }
+  try { w.focus(); } catch (e) {}
+  return true;
 }
 
-function capturePhoto() {
-  const video = document.getElementById('video');
-  const canvas = document.getElementById('canvas');
-  const context = canvas.getContext('2d');
-  canvas.width = video.videoWidth; 
-  canvas.height = video.videoHeight;
-  context.drawImage(video, 0, 0, video.videoWidth, video.videoHeight);
-  AppState.capturedImage = canvas.toDataURL('image/jpeg');
-  document.getElementById('photo-preview').src = AppState.capturedImage;
+function closeCameraPopup() {
+  if (camWatch) { clearInterval(camWatch); camWatch = null; }
+  try { if (AppState.camWin && !AppState.camWin.closed) AppState.camWin.close(); } catch (e) {}
+  AppState.camWin = null;
+}
+
+function setCameraWaiting(text, showRetake) {
+  document.getElementById('camera-view').classList.remove('d-none');
+  document.getElementById('image-preview-view').classList.add('d-none');
+  document.getElementById('camera-wait-text').textContent = text;
+  document.getElementById('remove-btn').classList.toggle('d-none', !showRetake);
+  document.getElementById('submit-punch-btn').classList.add('d-none');
+}
+
+function openCameraModal() {
+  resetCameraModal();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('cameraModal')).show();
+  setCameraWaiting('Take your photo in the camera window that just opened\u2026', false);
+  // point the already-open popup at the camera page (or open it if it was closed)
+  try {
+    if (AppState.camWin && !AppState.camWin.closed) { AppState.camWin.location.href = CAMERA_URL; AppState.camWin.focus(); }
+    else if (!openCameraPopup(CAMERA_URL)) { throw new Error('popup blocked'); }
+  } catch (e) {
+    console.error('openCameraModal: ' + e.message);
+    setCameraWaiting('The camera window could not be opened. Use the button below to take or choose a photo.', true);
+    return;
+  }
+  if (camWatch) clearInterval(camWatch);
+  camWatch = setInterval(function() {
+    if (AppState.capturedImage) { clearInterval(camWatch); camWatch = null; return; }
+    if (!AppState.camWin || AppState.camWin.closed) {
+      clearInterval(camWatch); camWatch = null;
+      setCameraWaiting('The camera window was closed without a photo.', true);
+    }
+  }, 800);
+}
+
+function acceptPhoto(dataUrl) {
+  AppState.capturedImage = dataUrl;
+  closeCameraPopup();
+  document.getElementById('photo-preview').src = dataUrl;
   document.getElementById('camera-view').classList.add('d-none');
   document.getElementById('image-preview-view').classList.remove('d-none');
-  document.getElementById('capture-btn').classList.add('d-none');
   document.getElementById('remove-btn').classList.remove('d-none');
   document.getElementById('submit-punch-btn').classList.remove('d-none');
-  stopCamera();
 }
+
+// Fallback: device camera app / file system (works even when the popup camera is not possible)
+function pickPhotoFromDevice() {
+  const inp = document.getElementById('photo-file');
+  inp.value = '';
+  inp.click();
+}
+function onPhotoFilePicked(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  if (!/^image\//.test(f.type)) { alert('Please choose an image file.'); return; }
+  showLoader('Preparing photo...');
+  const img = new Image();
+  const url = URL.createObjectURL(f);
+  img.onload = function() {
+    const scale = Math.min(1, 960 / img.width);
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    hideLoader();
+    acceptPhoto(c.toDataURL('image/jpeg', 0.8));
+  };
+  img.onerror = function() { URL.revokeObjectURL(url); hideLoader(); alert('Could not read that image. Please try another photo.'); };
+  img.src = url;
+}
+
+// photo arrives from the camera page
+window.addEventListener('message', function(e) {
+  if (e.origin !== CAMERA_ORIGIN || !e.data || typeof e.data !== 'object') return;
+  if (e.data.type === 'kothari-camera-photo' && typeof e.data.dataUrl === 'string' && e.data.dataUrl.indexOf('data:image/jpeg;base64,') === 0) {
+    acceptPhoto(e.data.dataUrl);
+  } else if (e.data.type === 'kothari-camera-cancel') {
+    closeCameraPopup();
+    setCameraWaiting('Photo cancelled.', true);
+  }
+});
 
 function retakePhoto() { 
   resetCameraModal(); 
+  AppState.camWin = null; // Retake is a click, so a fresh popup is allowed
   openCameraModal(); 
 }
 
@@ -361,17 +549,11 @@ function submitPunch() {
     alert("Submission failed: " + error.message);
   }).punchInOut(data);
 }
-function stopCamera() { 
-  const video = document.getElementById('video'); 
-  if (video.srcObject) {
-    video.srcObject.getTracks().forEach(function(track) { track.stop(); });
-  }
-}
+function stopCamera() { closeCameraPopup(); }
 
 function resetCameraModal() { 
   document.getElementById('camera-view').classList.remove('d-none'); 
   document.getElementById('image-preview-view').classList.add('d-none'); 
-  document.getElementById('capture-btn').classList.remove('d-none'); 
   document.getElementById('remove-btn').classList.add('d-none'); 
   document.getElementById('submit-punch-btn').classList.add('d-none'); 
   AppState.capturedImage = null; 
@@ -759,6 +941,64 @@ function ensureGrids() {
     }
   });
   createGrid({
+    id: 'dash', toolbarEl: 'dash-toolbar', pagerEl: 'dash-pager', bodyEl: 'dash-records-table', tableEl: 'dash-table',
+    colspan: 10, emptyText: 'No data for this period.',
+    defaultSort: { key: 'presentDays', dir: 'desc' },
+    sorts: [
+      { label: 'Name: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z \u2192 A', key: 'name', dir: 'desc' },
+      { label: 'Most present', key: 'presentDays', dir: 'desc' },
+      { label: 'Best on-time %', key: 'onTimePct', dir: 'desc' },
+      { label: 'Most late days', key: 'lateDays', dir: 'desc' },
+      { label: 'Most overtime', key: 'otMins', dir: 'desc' },
+      { label: 'Most regularisations', key: 'regTotal', dir: 'desc' },
+      { label: 'Most leave', key: 'leaveDays', dir: 'desc' },
+      { label: 'Highest avg hours', key: 'avgHours', dir: 'desc' }
+    ],
+    columns: [{ key: 'name' }, { key: 'presentDays' }, { key: 'attendancePct' }, { key: 'onTimePct' }, { key: 'lateDays' }, { key: 'avgInMin' }, { key: 'avgHours' }, { key: 'otMins' }, { key: 'regTotal' }, { key: 'leaveDays' }],
+    searchText: function(r) { return [r.name, r.employeeId, r.role].join(' '); },
+    rowHtml: function(r) {
+      const bar = function(p, c) { return '<span class="mini-bar"><i style="width:' + Math.max(0, Math.min(100, p)) + '%;background:' + c + '"></i></span>'; };
+      return '<tr data-click="emp:' + esc(r.employeeId) + ':" title="Click for details"><td>' + esc(r.name) + ' <small class="text-muted">(' + esc(r.employeeId) + ')</small></td>' +
+        '<td>' + r.presentDays + '</td>' +
+        '<td>' + bar(r.attendancePct, '#2563eb') + r.attendancePct + '%</td>' +
+        '<td>' + (r.presentDays ? bar(r.onTimePct, r.onTimePct >= 80 ? '#16a34a' : '#f59e0b') + r.onTimePct + '%' : '\u2014') + '</td>' +
+        '<td>' + r.lateDays + '</td><td>' + (r.avgIn ? formatTimeWithAMPM(r.avgIn) : '\u2014') + '</td>' +
+        '<td>' + (r.avgHours ? r.avgHours + ' h' : '\u2014') + '</td>' +
+        '<td title="Approved: ' + esc(r.otApproved) + '">' + (r.otMins ? esc(r.ot) : '\u2014') + '</td>' +
+        '<td>' + (r.regTotal ? r.regTotal + ' <small class="text-muted">(' + r.regApproved + ' ok)</small>' : '\u2014') + '</td>' +
+        '<td>' + (r.leaveDays || '\u2014') + '</td></tr>';
+    }
+  });
+  createGrid({
+    id: 'emp', extraHtml:
+      '<div class="col-auto"><button type="button" class="btn btn-primary" onclick="openEmployeeModal()"><i class="bi bi-person-plus-fill"></i> Add employee</button></div>',
+    toolbarEl: 'emp-toolbar', pagerEl: 'emp-pager', bodyEl: 'emp-records-table', tableEl: 'emp-table',
+    colspan: 6, emptyText: 'No employees found.',
+    selects: [{ label: 'Role', value: function(r) { return r.role; } }],
+    sorts: [
+      { label: 'Name: A \u2192 Z', key: 'name', dir: 'asc' },
+      { label: 'Name: Z \u2192 A', key: 'name', dir: 'desc' },
+      { label: 'ID: A \u2192 Z', key: 'employeeId', dir: 'asc' },
+      { label: 'ID: Z \u2192 A', key: 'employeeId', dir: 'desc' }
+    ],
+    defaultSort: { key: 'name', dir: 'asc' },
+    columns: [{ key: 'employeeId' }, { key: 'name' }, { key: 'role' }, { key: 'email' }, {}, {}],
+    searchText: function(r) { return [r.employeeId, r.name, r.role, r.email, r.locations.map(function(l) { return l.name; }).join(' ')].join(' '); },
+    rowHtml: function(r) {
+      const locs = r.locations.length
+        ? r.locations.map(function(l) { return '<span class="loc-chip" title="' + esc(l.lat + ', ' + l.lon) + '">' + esc(l.name) + '</span>'; }).join('')
+        : '<span class="text-danger small">None \u2013 cannot punch</span>';
+      const me = AppState.user && String(r.employeeId).toUpperCase() === String(AppState.user.employeeId).toUpperCase();
+      return '<tr><td>' + esc(r.employeeId) + '</td><td>' + esc(r.name) + '</td><td>' + pill(r.role === 'Admin' ? 'Office' : 'Present').replace(/>[^<]*</, '>' + esc(r.role) + '<') + '</td>' +
+        '<td>' + esc(r.email || '\u2014') + '</td><td>' + locs + '</td>' +
+        '<td><div class="btn-group">' +
+          '<button class="btn btn-sm btn-outline-primary" title="Edit" onclick="openEmployeeModal(\'' + esc(r.employeeId) + '\')"><i class="bi bi-pencil-square"></i></button>' +
+          '<button class="btn btn-sm btn-outline-danger" title="' + (me ? 'You cannot remove yourself' : 'Remove') + '"' + (me ? ' disabled' : '') + ' onclick="openDeleteEmployee(\'' + esc(r.employeeId) + '\')"><i class="bi bi-trash"></i></button>' +
+        '</div></td></tr>';
+    }
+  });
+  createGrid({
     id: 'pending', toolbarEl: 'pending-toolbar', pagerEl: 'pending-pager', bodyEl: 'leave-approval-table', tableEl: 'pending-table',
     colspan: 6, emptyText: 'No pending leave requests.',
     dateOf: function(r) { return mdyToYmd(r.fromDate); },
@@ -982,6 +1222,546 @@ function openOvertimeFor(employeeId, dateYmd) {
   document.getElementById('overtime-date').value = dateYmd;
   fetchOvertimeDetailsForAdmin();
 }
+
+
+// =====================================================================
+// DASHBOARD (admin)
+// =====================================================================
+var dashCharts = {};
+var DASH = { blue: '#2563eb', orange: '#ea580c', violet: '#7c3aed', teal: '#0d9488', slate: '#94a3b8', grid: 'rgba(100,116,139,.18)', text: '#475569' };
+
+function dashChart(id, cfg) {
+  if (typeof Chart === 'undefined') return;
+  if (dashCharts[id]) dashCharts[id].destroy();
+  Chart.defaults.font.family = '"Segoe UI", system-ui, sans-serif';
+  Chart.defaults.color = DASH.text;
+  cfg.options = cfg.options || {};
+  cfg.options.responsive = true;
+  cfg.options.maintainAspectRatio = false;
+  if (cfg.onPick) {
+    const pick = cfg.onPick; delete cfg.onPick;
+    cfg.options.onClick = function(evt, els, chart) {
+      const mode = cfg.type === 'line' ? 'index' : 'nearest';
+      const hit = chart.getElementsAtEventForMode(evt, mode, { intersect: cfg.type !== 'line' }, true);
+      if (hit && hit.length) pick(hit[0].index);
+    };
+    cfg.options.onHover = function(evt, els) { evt.native.target.style.cursor = els.length || cfg.type === 'line' ? 'pointer' : 'default'; };
+  }
+  dashCharts[id] = new Chart(document.getElementById(id), cfg);
+}
+
+function dashPreset(kind) {
+  const n = new Date(), sd = document.getElementById('dash-start'), ed = document.getElementById('dash-end');
+  if (kind === 'week') { sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 6)); ed.value = ymd(n); }
+  else if (kind === 'last') { sd.value = ymd(new Date(n.getFullYear(), n.getMonth() - 1, 1)); ed.value = ymd(new Date(n.getFullYear(), n.getMonth(), 0)); }
+  else { sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1)); ed.value = ymd(n); }
+  loadDashboard(true);
+}
+
+function loadDashboard(force) {
+  if (AppState.user.role !== 'Admin') return;
+  ensureGrids();
+  const sd = document.getElementById('dash-start'), ed = document.getElementById('dash-end');
+  if (!sd.value && !ed.value) {
+    const n = new Date();
+    sd.value = ymd(new Date(n.getFullYear(), n.getMonth(), 1)); ed.value = ymd(n);
+  } else if (!force && sd.dataset.loaded === sd.value + '|' + ed.value + '|' + Array.from(dashSel).sort().join(',')) {
+    return; // same range already on screen
+  }
+  showLoader('Building dashboard...');
+  google.script.run.withSuccessHandler(function(d) {
+    hideLoader();
+    sd.dataset.loaded = sd.value + '|' + ed.value + '|' + Array.from(dashSel).sort().join(',');
+    renderDashboard(d);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Could not load the dashboard: ' + error.message);
+  }).getDashboardData(AppState.user.employeeId, { startDate: sd.value, endDate: ed.value, employeeIds: Array.from(dashSel) });
+}
+
+function dashTile(k, v, s, cls, key) {
+  const live = !!key; // key is '' when there is nothing behind the number
+  return '<div class="kpi ' + (cls || '') + (live ? '' : ' kpi-static') + '"' + (live ? ' data-click="' + key + '" role="button" tabindex="0" title="Click for details"' : '') + '>' +
+    '<div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s || '') + '</div></div>';
+}
+
+function dashLeaderboard(elId, people, valFn, fmtFn, color, emptyText, topic) {
+  const rows = people.filter(function(p) { return valFn(p) > 0; })
+    .sort(function(a, b) { return valFn(b) - valFn(a) || b.presentDays - a.presentDays; }).slice(0, 5);
+  const el = document.getElementById(elId);
+  if (!rows.length) { el.innerHTML = '<div class="lb-empty">' + esc(emptyText) + '</div>'; return; }
+  const max = valFn(rows[0]) || 1;
+  el.innerHTML = rows.map(function(p, i) {
+    return '<div class="lb-row" data-click="emp:' + esc(p.employeeId) + ':' + (topic || '') + '" role="button" tabindex="0" title="Click for ' + esc(p.name) + '\'s details"><span class="lb-rank">' + (i + 1) + '</span>' +
+      '<div style="min-width:0"><div class="lb-name" title="' + esc(p.name) + '">' + esc(p.name) + '</div>' +
+      '<div class="lb-bar"><i style="width:' + Math.round(valFn(p) * 100 / max) + '%;background:' + color + '"></i></div></div>' +
+      '<span class="lb-val">' + esc(fmtFn(p)) + '</span></div>';
+  }).join('');
+}
+
+var dashData = null;
+function renderDashboard(d) {
+  dashData = d;
+  const k = d.kpis, people = d.people || [];
+  const DT = d.details || { days: [], regs: [], leaves: [], leavesPending: [] };
+  const has = function(n, key) { return n > 0 ? key : ''; };
+  const lateN = DT.days.filter(function(x) { return x.late; }).length;
+  document.getElementById('dash-range').textContent = mdyOfYmd(d.range.start) + ' \u2013 ' + mdyOfYmd(d.range.end) + ' \u2022 ' + d.range.workDays + ' working days' + (d.range.selected ? ' \u2022 ' + dashEmpLabel() : '');
+
+  document.getElementById('dash-kpis').innerHTML =
+    dashTile('Attendance', k.attendancePct + '%', k.presentDays + ' present days \u2022 ' + k.headcount + ' staff', '', has(k.presentDays + people.length, 'attendance')) +
+    dashTile('On time', k.onTimePct + '%', 'punched in by 10:30', k.onTimePct >= 80 ? 'good' : 'warn', has(DT.days.length - lateN, 'ontime')) +
+    dashTile('Late arrivals', k.lateCount, 'after 10:30', k.lateCount ? 'warn' : 'good', has(lateN, 'late')) +
+    dashTile('Avg hours / day', k.avgHours + ' h', 'completed days', '', has(DT.days.filter(function(x) { return x.hours != null; }).length, 'hours')) +
+    dashTile('Overtime', k.otTotal, k.otApproved + ' approved', 'ot', has(DT.days.filter(function(x) { return x.otMins > 0; }).length, 'ot')) +
+    dashTile('Regularisations', k.regTotal, k.pendingReg + ' pending', k.pendingReg ? 'warn' : '', has(DT.regs.length, 'reg')) +
+    dashTile('Leave pending', k.pendingLeave, 'awaiting approval', k.pendingLeave ? 'warn' : 'good', has(DT.leavesPending.length, 'leave')) +
+    dashTile('Out of range', k.outOfRange, 'punches outside geofence', k.outOfRange ? 'bad' : 'good', has(DT.days.filter(function(x) { return x.outRange; }).length, 'range'));
+
+  // 1) daily attendance (two series: present, late)
+  const t = d.trend || [];
+  dashChart('ch-trend', {
+    type: 'line',
+    onPick: function(i) { if (t[i]) dashShow('day:' + t[i].ymd); },
+    data: {
+      labels: t.map(function(x) { return x.ymd.substring(5).replace('-', '/'); }),
+      datasets: [
+        { label: 'Present', data: t.map(function(x) { return x.present; }), borderColor: DASH.blue, backgroundColor: 'rgba(37,99,235,.10)', fill: true, tension: .3, borderWidth: 2, pointRadius: 3, pointHoverRadius: 6 },
+        { label: 'Late', data: t.map(function(x) { return x.late; }), borderColor: DASH.orange, tension: .3, borderWidth: 2, pointRadius: 3, pointHoverRadius: 6 }
+      ]
+    },
+    options: { interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: DASH.grid } } } }
+  });
+
+  // 2) day status doughnut
+  const sm = d.statusMix || {}, order = ['Full Day', 'Half Day', 'Present', 'Incomplete'], cols = [DASH.blue, DASH.orange, DASH.violet, DASH.slate];
+  const keys = order.filter(function(x) { return sm[x]; }).concat(Object.keys(sm).filter(function(x) { return order.indexOf(x) < 0; }));
+  dashChart('ch-status', {
+    type: 'doughnut',
+    onPick: function(i) { dashShow('status:' + keys[i]); },
+    data: { labels: keys, datasets: [{ data: keys.map(function(x) { return sm[x]; }), backgroundColor: keys.map(function(x) { const i = order.indexOf(x); return cols[i < 0 ? 3 : i]; }), borderColor: '#fff', borderWidth: 2 }] },
+    options: { cutout: '62%', plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } } } }
+  });
+
+  // 3) arrival distribution (one series; the on-time window is blue, later buckets orange)
+  dashChart('ch-arrival', {
+    type: 'bar',
+    onPick: function(i) { dashShow('bucket:' + i); },
+    data: {
+      labels: ['before 9:00', '9:00\u20139:30', '9:30\u201310:00', '10:00\u201310:30', '10:30\u201311:00', '11:00\u201311:30', 'after 11:30'],
+      datasets: [{ label: 'Days', data: d.arrival || [], borderRadius: 4, maxBarThickness: 38,
+        backgroundColor: [DASH.blue, DASH.blue, DASH.blue, DASH.blue, DASH.orange, DASH.orange, DASH.orange] }]
+    },
+    options: { plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: DASH.grid } } } }
+  });
+
+  // 4) late by weekday (Mon..Sat)
+  const dn = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], lw = d.lateByDow || [];
+  dashChart('ch-dow', {
+    type: 'bar',
+    onPick: function(i) { dashShow('dow:' + (i + 1)); },
+    data: { labels: dn, datasets: [{ label: 'Late arrivals', data: [1, 2, 3, 4, 5, 6].map(function(i) { return lw[i] || 0; }), backgroundColor: DASH.orange, borderRadius: 4, maxBarThickness: 34 }] },
+    options: { plugins: { legend: { display: false } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: DASH.grid } } } }
+  });
+
+  // leaderboards
+  dashLeaderboard('lb-ot', people, function(p) { return p.otMins; }, function(p) { return p.ot + ' h'; }, DASH.violet, 'No overtime in this period.', 'ot');
+  dashLeaderboard('lb-ontime', people.filter(function(p) { return p.presentDays >= 3; }), function(p) { return p.onTimePct; }, function(p) { return p.onTimePct + '% \u2022 ' + p.presentDays + 'd'; }, DASH.blue, 'Needs at least 3 present days.', 'ontime');
+  dashLeaderboard('lb-late', people, function(p) { return p.lateDays; }, function(p) { return p.lateDays + (p.lateDays === 1 ? ' day' : ' days'); }, DASH.orange, 'Nobody was late. \ud83c\udf89', 'late');
+  dashLeaderboard('lb-reg', people, function(p) { return p.regTotal; }, function(p) { return p.regTotal + ' (' + p.regApproved + ' ok)'; }, DASH.blue, 'No regularisation requests.', 'reg');
+  dashLeaderboard('lb-leave', people, function(p) { return p.leaveDays; }, function(p) { return p.leaveDays + (p.leaveDays === 1 ? ' day' : ' days'); }, DASH.slate, 'No approved leave.', 'leave');
+  dashLeaderboard('lb-hours', people, function(p) { return p.avgHours; }, function(p) { return p.avgHours + ' h'; }, DASH.teal, 'No completed days yet.', 'hours');
+
+  gridSetData('dash', people);
+  logView('Viewed Dashboard', d.range.start + ' to ' + d.range.end);
+}
+
+// =====================================================================
+// EMPLOYEE MANAGEMENT (admin)
+// =====================================================================
+var empData = [];
+function loadEmployeesAdmin() {
+  if (AppState.user.role !== 'Admin') return;
+  ensureGrids();
+  showLoader('Loading employees...');
+  google.script.run.withSuccessHandler(function(rows) {
+    hideLoader();
+    empData = rows || [];
+    gridSetData('emp', empData);
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Could not load employees: ' + error.message);
+  }).adminGetEmployees(AppState.user.employeeId);
+}
+
+function empFind(id) { return empData.filter(function(e) { return e.employeeId === id; })[0]; }
+
+function toggleEmpPass() {
+  const inp = document.getElementById('emp-pass'), ic = document.querySelector('#emp-pass-eye i');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  ic.className = show ? 'bi bi-eye-slash' : 'bi bi-eye';
+}
+
+function addEmpLocRow(l) {
+  l = l || { name: '', lat: '', lon: '' };
+  const row = document.createElement('div');
+  row.className = 'emp-loc-row';
+  row.innerHTML =
+    '<input type="text" class="form-control form-control-sm loc-n" placeholder="Location name" value="' + esc(l.name) + '">' +
+    '<input type="text" class="form-control form-control-sm loc-lat" placeholder="Latitude" inputmode="decimal" value="' + esc(l.lat) + '">' +
+    '<input type="text" class="form-control form-control-sm loc-lon" placeholder="Longitude" inputmode="decimal" value="' + esc(l.lon) + '">' +
+    '<button type="button" class="btn btn-sm btn-outline-secondary" title="Use my current position" onclick="fillEmpLocHere(this)"><i class="bi bi-crosshair"></i></button>' +
+    '<button type="button" class="btn btn-sm btn-outline-danger" title="Remove this location" onclick="this.parentNode.remove()"><i class="bi bi-x-lg"></i></button>';
+  document.getElementById('emp-loc-rows').appendChild(row);
+}
+
+function fillEmpLocHere(btn) {
+  if (!navigator.geolocation) { alert('This browser cannot read your location.'); return; }
+  navigator.geolocation.getCurrentPosition(function(pos) {
+    const row = btn.parentNode;
+    row.querySelector('.loc-lat').value = pos.coords.latitude.toFixed(6);
+    row.querySelector('.loc-lon').value = pos.coords.longitude.toFixed(6);
+  }, function() { alert('Could not get your location. Allow location access and try again.'); }, { enableHighAccuracy: true });
+}
+
+function openEmployeeModal(id) {
+  const e = id ? empFind(id) : null;
+  document.getElementById('emp-mode').value = e ? 'edit' : 'add';
+  document.getElementById('emp-modal-title').textContent = e ? 'Edit employee' : 'Add employee';
+  const idEl = document.getElementById('emp-id');
+  idEl.value = e ? e.employeeId : '';
+  idEl.readOnly = !!e; // the ID links to attendance history, so it can't change
+  document.getElementById('emp-name').value = e ? e.name : '';
+  document.getElementById('emp-role').value = e && e.role === 'Admin' ? 'Admin' : 'Employee';
+  document.getElementById('emp-email').value = e ? e.email : '';
+  const pw = document.getElementById('emp-pass');
+  pw.value = e ? e.password : '';
+  pw.type = 'password';
+  document.querySelector('#emp-pass-eye i').className = 'bi bi-eye';
+  document.getElementById('emp-loc-rows').innerHTML = '';
+  if (e && e.locations.length) e.locations.forEach(addEmpLocRow); else addEmpLocRow();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('empModal')).show();
+}
+
+function saveEmployee() {
+  const locs = Array.prototype.map.call(document.querySelectorAll('#emp-loc-rows .emp-loc-row'), function(r) {
+    return { name: r.querySelector('.loc-n').value.trim(), lat: r.querySelector('.loc-lat').value.trim(), lon: r.querySelector('.loc-lon').value.trim() };
+  });
+  const d = {
+    mode: document.getElementById('emp-mode').value,
+    employeeId: document.getElementById('emp-id').value.trim(),
+    name: document.getElementById('emp-name').value.trim(),
+    role: document.getElementById('emp-role').value,
+    email: document.getElementById('emp-email').value.trim(),
+    password: document.getElementById('emp-pass').value,
+    locations: locs
+  };
+  if (!d.employeeId || !d.name) { alert('Employee ID and name are required.'); return; }
+  if (!d.password) { alert('Please set a password.'); return; }
+  showLoader('Saving...');
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    alert(r.message);
+    if (r.status === 'success') {
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('empModal')).hide();
+      loadEmployeesAdmin();
+      populateEmployeeFilter();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Save failed: ' + error.message);
+  }).adminSaveEmployee(AppState.user.employeeId, d);
+}
+
+var empToDelete = null;
+function openDeleteEmployee(id) {
+  const e = empFind(id);
+  if (!e) return;
+  empToDelete = id;
+  document.getElementById('emp-del-name').textContent = e.name;
+  document.getElementById('emp-del-id').textContent = '(' + e.employeeId + ')';
+  document.getElementById('emp-del-check').checked = false;
+  document.getElementById('emp-del-btn').disabled = true;
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('empDelModal')).show();
+}
+
+function confirmDeleteEmployee() {
+  const checked = document.getElementById('emp-del-check').checked;
+  if (!checked || !empToDelete) return; // the box must be ticked
+  showLoader('Removing...');
+  google.script.run.withSuccessHandler(function(resp) {
+    hideLoader();
+    const r = JSON.parse(resp);
+    alert(r.message);
+    if (r.status === 'success') {
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('empDelModal')).hide();
+      empToDelete = null;
+      loadEmployeesAdmin();
+      populateEmployeeFilter();
+    }
+  }).withFailureHandler(function(error) {
+    hideLoader();
+    alert('Remove failed: ' + error.message);
+  }).adminDeleteEmployee(AppState.user.employeeId, empToDelete, checked === true);
+}
+
+// ---- employee filter (multi-select) ----
+var dashEmployees = [];
+var dashSel = new Set();       // applied selection (empty = everyone)
+var dashPending = new Set();   // ticks in the open menu, applied with the Apply button
+
+function dashSetEmployees(list) {
+  dashEmployees = (list || []).map(function(e) { return { id: String(e.employeeId), name: String(e.name) }; })
+    .sort(function(a, b) { return a.name.localeCompare(b.name); });
+  dashEmpRender();
+}
+function dashEmpLabel() {
+  if (!dashSel.size) return 'All employees';
+  if (dashSel.size === 1) { const id = Array.from(dashSel)[0]; const e = dashEmployees.filter(function(x) { return x.id === id; })[0]; return e ? e.name : id; }
+  return dashSel.size + ' employees';
+}
+function dashEmpRefreshButton() {
+  document.getElementById('dash-emp-label').textContent = dashEmpLabel();
+  document.getElementById('dash-emp-btn').classList.toggle('active-filter', dashSel.size > 0);
+}
+function dashEmpRender() {
+  const q = (document.getElementById('dash-emp-q').value || '').trim().toLowerCase();
+  const box = document.getElementById('dash-emp-list');
+  const rows = dashEmployees.filter(function(e) { return !q || (e.name + ' ' + e.id).toLowerCase().indexOf(q) >= 0; });
+  box.innerHTML = rows.length ? rows.map(function(e) {
+    return '<label><input type="checkbox" class="form-check-input mt-0" value="' + esc(e.id) + '"' + (dashPending.has(e.id) ? ' checked' : '') + '> ' +
+      '<span>' + esc(e.name) + '</span><span class="id">' + esc(e.id) + '</span></label>';
+  }).join('') : '<div class="text-muted small p-2">No match.</div>';
+  box.querySelectorAll('input').forEach(function(cb) {
+    cb.addEventListener('change', function() { if (cb.checked) dashPending.add(cb.value); else dashPending.delete(cb.value); });
+  });
+}
+function dashEmpAll(on) {
+  const q = (document.getElementById('dash-emp-q').value || '').trim().toLowerCase();
+  dashEmployees.forEach(function(e) {
+    if (!on) { dashPending.delete(e.id); return; }
+    if (!q || (e.name + ' ' + e.id).toLowerCase().indexOf(q) >= 0) dashPending.add(e.id);
+  });
+  if (!on) dashPending.clear();
+  dashEmpRender();
+}
+function dashEmpClose() {
+  const m = document.getElementById('dash-emp-menu');
+  if (m) m.classList.remove('open');
+  const b = document.getElementById('dash-emp-btn');
+  if (b) b.setAttribute('aria-expanded', 'false');
+}
+function dashEmpToggle(e) {
+  if (e) e.stopPropagation();
+  const m = document.getElementById('dash-emp-menu'), b = document.getElementById('dash-emp-btn');
+  if (m.classList.contains('open')) { dashEmpClose(); return; }
+  dashPending = new Set(Array.from(dashSel));
+  document.getElementById('dash-emp-q').value = '';
+  dashEmpRender();
+  if (m.parentNode !== document.body) document.body.appendChild(m); // top level: an animated/transformed parent would otherwise offset a fixed menu
+  m.classList.add('open');
+  const r = b.getBoundingClientRect(), w = m.offsetWidth;
+  m.style.top = Math.min(r.bottom + 6, window.innerHeight - m.offsetHeight - 8) + 'px';
+  m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  b.setAttribute('aria-expanded', 'true');
+  setTimeout(function() { document.getElementById('dash-emp-q').focus(); }, 0);
+}
+function dashEmpApply() {
+  dashSel = new Set(Array.from(dashPending));
+  dashEmpRefreshButton();
+  dashEmpClose();
+  loadDashboard(true);
+}
+document.addEventListener('click', function(e) {
+  const m = document.getElementById('dash-emp-menu');
+  if (m && m.classList.contains('open') && !m.contains(e.target) && !e.target.closest('#dash-emp-btn')) dashEmpClose();
+});
+document.addEventListener('keydown', function(e) { if (e.key === 'Escape') dashEmpClose(); });
+window.addEventListener('resize', dashEmpClose);
+document.addEventListener('shown.bs.tab', dashEmpClose);
+
+// ---- detail popup: every tile / chart bar / ranking row opens the records behind it ----
+var DM = { cols: [], rows: [], sort: null, title: '' };
+var BUCKETS = ['before 9:00', '9:00\u20139:30', '9:30\u201310:00', '10:00\u201310:30', '10:30\u201311:00', '11:00\u201311:30', 'after 11:30'];
+var DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function dmTime(t) { return t ? formatTimeWithAMPM(t) : '\u2014'; }
+function dmDay(r) { return [
+  { h: 'Date', v: function(x) { return mdyOfYmd(x.ymd); }, s: function(x) { return x.ymd; } },
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.id + ')'; }, s: function(x) { return x.name; } },
+  { h: 'In', v: function(x) { return dmTime(x.inTime); }, s: function(x) { return x.inTime; } },
+  { h: 'Out', v: function(x) { return dmTime(x.outTime); }, s: function(x) { return x.outTime; } },
+  { h: 'Hours', v: function(x) { return x.hours == null ? '\u2014' : x.hours.toFixed(2); }, s: function(x) { return x.hours || 0; } },
+  { h: 'Status', v: function(x) { return x.status; }, s: function(x) { return x.status; } },
+  { h: 'OT', v: function(x) { return x.otMins ? x.ot + ' (' + x.otApproved + ' ok)' : '\u2014'; }, s: function(x) { return x.otMins; } },
+  { h: 'Arrival', v: function(x) { return x.late ? 'Late' : 'On time'; }, s: function(x) { return x.late ? 1 : 0; } }
+]; }
+function dmReg() { return [
+  { h: 'Date', v: function(x) { return mdyOfYmd(x.date); }, s: function(x) { return x.date; } },
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.id + ')'; }, s: function(x) { return x.name; } },
+  { h: 'Type', v: function(x) { return x.type; }, s: function(x) { return x.type; } },
+  { h: 'In', v: function(x) { return dmTime(x.inTime); }, s: function(x) { return x.inTime; } },
+  { h: 'Out', v: function(x) { return dmTime(x.outTime); }, s: function(x) { return x.outTime; } },
+  { h: 'Reason', v: function(x) { return x.reason; }, s: function(x) { return x.reason; } },
+  { h: 'Status', v: function(x) { return x.status; }, s: function(x) { return x.status; } },
+  { h: 'Decided by', v: function(x) { return x.actionBy || '\u2014'; }, s: function(x) { return x.actionBy; } }
+]; }
+function dmLeave(pending) { return [
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.id + ')'; }, s: function(x) { return x.name; } },
+  { h: 'From', v: function(x) { return mdyOfYmd(x.from); }, s: function(x) { return x.from; } },
+  { h: 'To', v: function(x) { return mdyOfYmd(x.to); }, s: function(x) { return x.to; } },
+  { h: 'Type', v: function(x) { return x.type; }, s: function(x) { return x.type; } }
+].concat(pending ? [] : [{ h: 'Days (no Sundays)', v: function(x) { return x.days; }, s: function(x) { return x.days; } }])
+ .concat([{ h: 'Reason', v: function(x) { return x.reason || '\u2014'; }, s: function(x) { return x.reason; } }]); }
+function dmPeople(extra) { return [
+  { h: 'Employee', v: function(x) { return x.name + ' (' + x.employeeId + ')'; }, s: function(x) { return x.name; } },
+  { h: 'Present', v: function(x) { return x.presentDays; }, s: function(x) { return x.presentDays; } },
+  { h: 'Attendance', v: function(x) { return x.attendancePct + '%'; }, s: function(x) { return x.attendancePct; } },
+  { h: 'On time', v: function(x) { return x.presentDays ? x.onTimePct + '%' : '\u2014'; }, s: function(x) { return x.onTimePct; } },
+  { h: 'Late days', v: function(x) { return x.lateDays; }, s: function(x) { return x.lateDays; } },
+  { h: 'Avg in', v: function(x) { return dmTime(x.avgIn); }, s: function(x) { return x.avgInMin; } },
+  { h: 'Avg hours', v: function(x) { return x.avgHours ? x.avgHours + ' h' : '\u2014'; }, s: function(x) { return x.avgHours; } }
+].concat(extra || []); }
+
+function dashModalOpen(title, sub, cols, rows, sort, chips) {
+  if (!rows || !rows.length) return; // nothing behind this number, so no popup
+  DM.title = title; DM.cols = cols; DM.rows = rows;
+  DM.sort = sort || null;
+  document.getElementById('dm-title').textContent = title;
+  document.getElementById('dm-sub').textContent = sub || '';
+  document.getElementById('dm-q').value = '';
+  document.getElementById('dm-chips').innerHTML = (chips || []).map(function(c) { return '<span class="dm-chip">' + esc(c) + '</span>'; }).join('');
+  const hd = document.querySelector('#dm-table thead');
+  hd.innerHTML = '<tr>' + cols.map(function(c, i) { return '<th data-i="' + i + '">' + esc(c.h) + '</th>'; }).join('') + '</tr>';
+  hd.querySelectorAll('th').forEach(function(th) {
+    th.addEventListener('click', function() {
+      const i = parseInt(th.dataset.i, 10);
+      DM.sort = (DM.sort && DM.sort.i === i) ? { i: i, dir: DM.sort.dir === 'asc' ? 'desc' : 'asc' } : { i: i, dir: 'asc' };
+      dashModalRender();
+    });
+  });
+  dashModalRender();
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('dashModal')).show();
+}
+
+function dashModalRows() {
+  const q = document.getElementById('dm-q').value.trim().toLowerCase();
+  let rows = DM.rows;
+  if (q) rows = rows.filter(function(r) { return DM.cols.map(function(c) { return c.v(r); }).join(' ').toLowerCase().indexOf(q) >= 0; });
+  if (DM.sort) {
+    const c = DM.cols[DM.sort.i], dir = DM.sort.dir === 'asc' ? 1 : -1;
+    rows = rows.slice().sort(function(a, b) {
+      const x = c.s(a), y = c.s(b);
+      if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir;
+      return String(x === undefined || x === null ? '' : x).localeCompare(String(y === undefined || y === null ? '' : y)) * dir;
+    });
+  }
+  return rows;
+}
+
+function dashModalRender() {
+  const rows = dashModalRows();
+  const body = document.querySelector('#dm-table tbody');
+  body.innerHTML = rows.length
+    ? rows.slice(0, 1000).map(function(r) { return '<tr>' + DM.cols.map(function(c) { return '<td>' + esc(c.v(r)) + '</td>'; }).join('') + '</tr>'; }).join('')
+    : '<tr><td colspan="' + DM.cols.length + '" class="text-center text-muted py-4">Nothing to show for this selection.</td></tr>';
+  document.getElementById('dm-count').textContent = rows.length + (rows.length === 1 ? ' row' : ' rows') + (rows.length > 1000 ? ' (first 1000 shown)' : '');
+  document.querySelectorAll('#dm-table thead th').forEach(function(th) {
+    const on = DM.sort && parseInt(th.dataset.i, 10) === DM.sort.i;
+    th.classList.toggle('sorted', !!on); th.classList.toggle('desc', !!on && DM.sort.dir === 'desc');
+  });
+}
+
+function dashModalCsv() {
+  const rows = dashModalRows();
+  const q = function(v) { return '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"'; };
+  const lines = [DM.cols.map(function(c) { return q(c.h); }).join(',')].concat(rows.map(function(r) { return DM.cols.map(function(c) { return q(c.v(r)); }).join(','); }));
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = DM.title.replace(/[^\w]+/g, '_') + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+}
+
+function dashShow(key) {
+  if (!dashData) return;
+  if (!dashData.details) { loadDashboard(true); return; } // data from an older version: reload it
+  try { dashShowInner(key); } catch (err) { console.error('dashShow', key, err); alert('Could not open the details: ' + err.message); }
+}
+function dashShowInner(key) {
+  const D = dashData.details, K = dashData.kpis, R = dashData.range;
+  const period = mdyOfYmd(R.start) + ' \u2013 ' + mdyOfYmd(R.end);
+  const days = D.days, byLate = days.filter(function(x) { return x.late; });
+  const p = key.split(':'), t = p[0];
+
+  if (t === 'attendance') {
+    return dashModalOpen('Attendance by employee', period + ' \u2022 ' + R.workDays + ' working days', dmPeople([{ h: 'Leave days', v: function(x) { return x.leaveDays; }, s: function(x) { return x.leaveDays; } }]),
+      dashData.people.filter(function(x) { return x.role !== 'Admin' || x.presentDays; }), { i: 1, dir: 'desc' }, [K.presentDays + ' present days', K.attendancePct + '% overall']);
+  }
+  if (t === 'ontime') {
+    return dashModalOpen('On-time arrivals', period + ' \u2022 punched in by 10:30', dmDay(), days.filter(function(x) { return !x.late; }), { i: 0, dir: 'desc' },
+      [K.onTimePct + '% on time', (days.length - byLate.length) + ' of ' + days.length + ' days']);
+  }
+  if (t === 'late') {
+    return dashModalOpen('Late arrivals', period + ' \u2022 punched in after 10:30', dmDay(), byLate, { i: 0, dir: 'desc' }, [byLate.length + ' late arrivals']);
+  }
+  if (t === 'hours') {
+    return dashModalOpen('Hours worked', period + ' \u2022 completed days (grace rule applied)', dmDay(), days.filter(function(x) { return x.hours != null; }), { i: 4, dir: 'desc' }, ['Average ' + K.avgHours + ' h']);
+  }
+  if (t === 'ot') {
+    return dashModalOpen('Overtime', period, dmDay(), days.filter(function(x) { return x.otMins > 0; }), { i: 6, dir: 'desc' }, ['Total ' + K.otTotal, K.otApproved + ' approved']);
+  }
+  if (t === 'reg') {
+    return dashModalOpen('Regularisation requests', period, dmReg(), D.regs, { i: 0, dir: 'desc' }, [D.regs.length + ' in range', K.pendingReg + ' pending (all dates)']);
+  }
+  if (t === 'leave') {
+    return dashModalOpen('Leave awaiting approval', 'All pending requests', dmLeave(true), D.leavesPending, { i: 1, dir: 'asc' }, [D.leavesPending.length + ' pending']);
+  }
+  if (t === 'range') {
+    return dashModalOpen('Punches outside the geofence', period, dmDay(), days.filter(function(x) { return x.outRange; }), { i: 0, dir: 'desc' }, [K.outOfRange + ' days']);
+  }
+  if (t === 'day') {
+    const rows = days.filter(function(x) { return x.ymd === p[1]; });
+    return dashModalOpen('Attendance on ' + mdyOfYmd(p[1]), DOW[rows.length ? rows[0].dow : 0], dmDay(), rows, { i: 2, dir: 'asc' },
+      [rows.length + ' present', rows.filter(function(x) { return x.late; }).length + ' late']);
+  }
+  if (t === 'status') {
+    return dashModalOpen('Days marked "' + p[1] + '"', period, dmDay(), days.filter(function(x) { return x.status === p[1]; }), { i: 0, dir: 'desc' });
+  }
+  if (t === 'bucket') {
+    const b = parseInt(p[1], 10);
+    return dashModalOpen('Arrived ' + BUCKETS[b], period, dmDay(), days.filter(function(x) { return x.bucket === b; }), { i: 2, dir: 'asc' });
+  }
+  if (t === 'dow') {
+    const w = parseInt(p[1], 10);
+    return dashModalOpen('Late arrivals on ' + DOW[w] + 's', period, dmDay(), byLate.filter(function(x) { return x.dow === w; }), { i: 0, dir: 'desc' });
+  }
+  if (t === 'emp') {
+    const e = dashData.people.filter(function(x) { return x.employeeId === p[1]; })[0];
+    if (!e) return;
+    const mine = days.filter(function(x) { return String(x.id).toUpperCase() === e.employeeId.toUpperCase(); });
+    const chips = [e.presentDays + ' present', e.attendancePct + '% attendance', e.onTimePct + '% on time', e.lateDays + ' late',
+      'OT ' + e.ot + ' (' + e.otApproved + ' ok)', e.regTotal + ' regularisation' + (e.regTotal === 1 ? '' : 's'), e.leaveDays + ' leave day' + (e.leaveDays === 1 ? '' : 's')];
+    return dashModalOpen(e.name + ' (' + e.employeeId + ')', period + (e.role ? ' \u2022 ' + e.role : ''), dmDay().filter(function(c) { return c.h !== 'Employee'; }), mine, { i: 0, dir: 'desc' }, chips);
+  }
+}
+
+// one delegated handler: tiles and ranking rows (mouse + keyboard)
+document.addEventListener('click', function(e) {
+  const el = e.target.closest && e.target.closest('#nav-dash [data-click]');
+  if (el) dashShow(el.getAttribute('data-click'));
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const el = e.target.closest && e.target.closest('#nav-dash [data-click]');
+  if (el) { e.preventDefault(); dashShow(el.getAttribute('data-click')); }
+});
 
 // --- ACTIVITY LOG (admin) ---
 function mdyOfYmd(s) { const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[2] + '/' + m[3] + '/' + m[1] : (s || ''); }

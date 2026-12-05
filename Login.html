@@ -1,19 +1,58 @@
-<div class="login-container d-flex justify-content-center align-items-center">
-  <div class="card shadow-lg" style="width: 22rem;">
-    <div class="card-body p-4">
-      <h3 class="card-title text-center mb-4"><i class="bi bi-person-circle me-2"></i>Attendance Login</h3>
-      <div class="form-floating mb-3">
-        <input type="text" class="form-control" id="employeeId" placeholder="Employee ID">
-        <label for="employeeId">Employee ID</label>
-      </div>
-      <div class="form-floating mb-3">
-        <input type="password" class="form-control" id="password" placeholder="Password">
-        <label for="password">Password</label>
-      </div>
-      <div class="d-grid">
-        <button class="btn btn-primary btn-lg" type="button" onclick="handleLogin()">Login</button>
-      </div>
-      <div id="login-error" class="text-danger mt-3 text-center d-none"></div>
+<div class="lg-page">
+
+  <!-- brand side (hidden on small screens, replaced by a slim banner) -->
+  <aside class="lg-brand">
+    <span class="lg-orb lg-orb1"></span><span class="lg-orb lg-orb2"></span><span class="lg-orb lg-orb3"></span>
+    <div class="lg-brand-inner">
+      <div class="lg-logo"><i class="bi bi-fingerprint"></i></div>
+      <h1 class="lg-title">Attendance<b>Portal</b></h1>
+      <p class="lg-tag">Track &bull; Approve &bull; Analyse</p>
+      <ul class="lg-points">
+        <li><i class="bi bi-geo-alt-fill"></i><span><b>Geofenced punch-in</b><small>Location and photo verified every time</small></span></li>
+        <li><i class="bi bi-calendar2-check-fill"></i><span><b>Leave, overtime &amp; regularisation</b><small>Requests and approvals in one place</small></span></li>
+        <li><i class="bi bi-graph-up-arrow"></i><span><b>Live analytics</b><small>See who is on time, who is working late</small></span></li>
+      </ul>
     </div>
-  </div>
+  </aside>
+
+  <!-- form side -->
+  <main class="lg-form-side">
+    <div class="lg-mobile-brand">
+      <span class="lg-logo lg-logo-sm"><i class="bi bi-fingerprint"></i></span>
+      <span class="lg-mobile-name">Attendance<b>Portal</b></span>
+    </div>
+
+    <div class="lg-card">
+      <div class="lg-hello">
+        <h2>Welcome back</h2>
+        <p>Sign in to mark your attendance</p>
+      </div>
+
+      <form id="login-form" onsubmit="handleLogin(); return false;" autocomplete="on" novalidate>
+        <label class="lg-label" for="employeeId">Employee ID</label>
+        <div class="lg-field">
+          <i class="bi bi-person-badge"></i>
+          <input type="text" id="employeeId" name="username" class="lg-input" placeholder="e.g. LOG005" autocomplete="username" autocapitalize="characters" spellcheck="false" oninput="clearLoginError()">
+        </div>
+
+        <label class="lg-label" for="password">Password</label>
+        <div class="lg-field">
+          <i class="bi bi-lock"></i>
+          <input type="password" id="password" name="password" class="lg-input" placeholder="Enter your password" autocomplete="current-password" oninput="clearLoginError()" onkeyup="loginCapsCheck(event)" onkeydown="loginCapsCheck(event)">
+          <button type="button" class="lg-eye" id="lg-eye" onclick="toggleLoginPass()" aria-label="Show or hide password" title="Show / hide password"><i class="bi bi-eye"></i></button>
+        </div>
+        <div id="lg-caps" class="lg-caps d-none"><i class="bi bi-exclamation-triangle-fill"></i> Caps Lock is on</div>
+
+        <div class="lg-row">
+          <label class="lg-check"><input type="checkbox" id="lg-remember" onchange="onRememberToggle(this)"> <span>Remember my ID</span></label>
+        </div>
+        <div id="lg-remember-note" class="lg-caps d-none"><i class="bi bi-info-circle-fill"></i> This browser blocks saving here (private mode or blocked third-party storage), so your ID can't be remembered.</div>
+
+        <button class="lg-btn" type="submit" id="lg-submit"><span>Sign in</span> <i class="bi bi-arrow-right"></i></button>
+        <div id="login-error" class="lg-error d-none" role="alert"></div>
+      </form>
+
+      <div class="lg-foot"><i class="bi bi-shield-lock"></i> Trouble signing in? Contact your administrator.</div>
+    </div>
+  </main>
 </div>
